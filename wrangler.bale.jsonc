@@ -6,8 +6,8 @@
 
   // متغیرهای عمومی ورکر بله
   "vars": {
-    "GITHUB_OWNER": "selfmp",
-    "GITHUB_REPO": "cloudflare",
+    "GITHUB_OWNER": "selfmmp",
+    "GITHUB_REPO": "cloud",
     "GITHUB_WORKFLOW": "scrape.yml",
     "GITHUB_BRANCH": "main",
     "START_REPLY_TEXT": "سلام! بازوی بله فعال است. هر زمان پیام جدیدی در کانال‌ها منتشر شود برای شما ارسال خواهد شد."
