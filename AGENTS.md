@@ -76,8 +76,9 @@ The single Worker detects the platform from the required `?platform=telegram` or
 - Triggered by a direct URL or encrypted payload sent to the bot, `/repo`/`/dl` commands, repo prompt reply, or callbacks. The unified Worker passes `platform=telegram|bale` based on the incoming webhook query parameter.
 - Inputs: `url`, `user_chat_id`, `progress_msg_id`, `platform` (`bale` default, or `telegram`).
 - `PLATFORM` selects Bot API base (`tapi.bale.ai` vs `api.telegram.org`), bot token (`BALE_BOT_TOKEN` vs `BOT_TOKEN`), and storage channel (`BALE_STORAGE_CHANNEL_ID` vs `TELEGRAM_STORAGE_CHANNEL_ID`, with config fallback).
-- Repo URLs matching GitHub/GitLab/Bitbucket or `*.git` are cloned and zipped; otherwise direct HTTP download.
-- Streams data through AES-256-CBC if encryption is enabled, splits into chunks (default 20 MB, hard-capped at 40 MB for Bale upload limits), uploads parts to storage channel with retries, sends encrypted `.self` manifest to user, and removes temp files.
+- Repo URLs matching GitHub/GitLab/Bitbucket or `*.git` are cloned and zipped; otherwise direct HTTP download is first saved to a temporary file using up to 5 attempts with HTTP `Range` resume after mid-stream socket errors/timeouts (`416` and truncation are handled; servers that ignore `Range` restart from zero; non-retryable 4xx responses fail immediately).
+- Progress message edits retry with short timeouts and never block local file processing; download-phase progress updates are throttled and non-blocking.
+- Streams the temp file through AES-256-CBC if encryption is enabled, splits into chunks (default 20 MB, hard-capped at 40 MB for Bale upload limits), uploads parts to storage channel with retries, sends encrypted `.self` manifest to user, and removes temp files.
 - Telegram manifests include each part's `file_path` from `getFile` so the CLI can download parts from Telegram's file endpoint; Bale manifests use `file_id`.
 - Progress messages include a cancel button callback `dlcancel:<GITHUB_RUN_ID>` when `GITHUB_RUN_ID` is available; the unified Worker cancels the GitHub run via REST API.
 - `GITHUB_TOKEN` is used for private GitHub clone (`x-access-token` URL replacement).
@@ -213,7 +214,7 @@ GitHub Actions built-in secrets/variables referenced by workflows: repository Ac
 
 - Runtime: Node.js 20+, ES modules (`"type": "module"`), Wrangler 4.x, Python 3 + PyQt5 for CLI GUI.
 - Formatting: `.prettierrc` uses tabs, single quotes, semicolons, print width 140. Follow existing style per file.
-- Test suite: `npm test` runs `node --test test/scraper.test.mjs`. Keep tests runnable offline; mock `fetch` instead of depending on live network. Current tests cover scraper parsing, crypto, downloader helpers (encrypted/timestamped URL resolution, upload retries), encrypted data load/save, worker manager protected config anti-replay/toggle, file encryption/decryption, and unified Worker platform query detection/routing.
+- Test suite: `npm test` runs `node --test test/scraper.test.mjs`. Keep tests runnable offline; mock `fetch` instead of depending on live network. Current tests cover scraper parsing, crypto, downloader helpers (encrypted/timestamped URL resolution, upload retries, resumable direct downloads with `Range`/server-restart/error handling), encrypted data load/save, worker manager protected config anti-replay/toggle, file encryption/decryption, and unified Worker platform query detection/routing.
 - Syntax checks: `node --check src/worker.js scripts/*.js` and `bash -n app.sh` for CLI; avoid introducing syntax/typing errors in `worker-configuration.d.ts`.
 - Local dev: `npm run dev`; fill `.dev.vars` from `.dev.vars.example`. The Wrangler config keeps public `GITHUB_*` vars only. Test webhook locally with `?platform=telegram` or `?platform=bale`.
 - Deployment: `npm run deploy` (or `npm run ship`, which pulls/pushes `main` then deploys). The single unified Worker owns the 30-minute cron trigger.

@@ -140,7 +140,7 @@ The Worker handles the following callback data (admin chat check applies; the qu
   - `platform` (optional, default `"bale"`): `bale` or `telegram`.
 - **Steps:** checkout, Node 20, `node scripts/stream_downloader.js` with env:
   `DOWNLOAD_URL`, `USER_CHAT_ID`, `PROGRESS_MSG_ID`, `PLATFORM`, `BALE_BOT_TOKEN`, `BALE_STORAGE_CHANNEL_ID`, `BOT_TOKEN`, `TELEGRAM_STORAGE_CHANNEL_ID`, `AES_SECRET`, `CHUNK_SIZE_MB` (from `vars.CHUNK_SIZE_MB`), `GITHUB_TOKEN` (`secrets.GITHUB_TOKEN || github.token`).
-- **Behavior:** see Downloader section in `AGENTS.md`. Cancel button callback `dlcancel:<GITHUB_RUN_ID>`; retries uploads 3 times; chunk cap 40 MB; manifest `.self` contains `platform`, `original_filename`, `total_size`, `chunk_size_mb`, `total_parts`, `encrypted`, `parts[]` (`part`, `file_id`, optional `file_path` for Telegram, `size`), `created_at`.
+- **Behavior:** see Downloader section in `AGENTS.md`. Cancel button callback `dlcancel:<GITHUB_RUN_ID>`; direct files are downloaded to a temp file with up to 5 attempts and HTTP `Range` resume (servers ignoring `Range` restart from zero); progress edits retry/timeout without blocking processing; uploads retry 3 times; chunk cap 40 MB; manifest `.self` contains `platform`, `original_filename`, `total_size`, `chunk_size_mb`, `total_parts`, `encrypted`, `parts[]` (`part`, `file_id`, optional `file_path` for Telegram, `size`), `created_at`.
 
 ## HTTP Endpoints
 

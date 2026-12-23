@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -22,6 +23,8 @@ import {
 	formatBytes,
 	formatSeconds,
 	extractFilename,
+	parseContentRange,
+	downloadFileToPath,
 	uploadPartWithRetry,
 	resolveDownloadUrl,
 	isGitRepoUrl,
@@ -251,6 +254,143 @@ describe("Downloader Helper Functions", () => {
 			assert.ok(res.error.includes("Request Entity Too Large"));
 		} finally {
 			globalThis.fetch = originalFetch;
+		}
+	});
+});
+
+describe("downloadFileToPath resumable direct downloads", () => {
+	function makeFailingStream(chunks, errorMessage = "terminated") {
+		let index = 0;
+		return new ReadableStream({
+			pull(controller) {
+				if (index < chunks.length) {
+					controller.enqueue(new TextEncoder().encode(chunks[index++]));
+				} else {
+					controller.error(new TypeError(errorMessage));
+				}
+			},
+		});
+	}
+
+	function makeChunkStream(chunks) {
+		let index = 0;
+		return new ReadableStream({
+			pull(controller) {
+				if (index < chunks.length) {
+					controller.enqueue(new TextEncoder().encode(chunks[index++]));
+				} else {
+					controller.close();
+				}
+			},
+		});
+	}
+
+	it("parses Content-Range headers", () => {
+		assert.deepStrictEqual(parseContentRange("bytes 10-19/100"), { start: 10, end: 19, total: 100 });
+		assert.deepStrictEqual(parseContentRange("bytes 10-19/*"), { start: 10, end: 19, total: 0 });
+		assert.strictEqual(parseContentRange("invalid"), null);
+	});
+
+	it("resumes with HTTP Range after mid-stream termination", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dl-resume-"));
+		const dest = path.join(tmpDir, "archive.bin");
+		const originalFetch = globalThis.fetch;
+		const calls = [];
+		const firstPart = "hello ";
+		const secondPart = "world";
+
+		globalThis.fetch = async (url, init) => {
+			calls.push({ url: String(url), headers: init.headers });
+			if (calls.length === 1) {
+				return new Response(makeFailingStream([firstPart]), {
+					status: 200,
+					headers: { "content-length": String(firstPart.length + secondPart.length) },
+				});
+			}
+			assert.strictEqual(init.headers.Range, `bytes=${firstPart.length}-`);
+			return new Response(makeChunkStream([secondPart]), {
+				status: 206,
+				headers: {
+					"content-length": String(secondPart.length),
+					"content-range": `bytes ${firstPart.length}-${firstPart.length + secondPart.length - 1}/${firstPart.length + secondPart.length}`,
+				},
+			});
+		};
+
+		try {
+			const result = await downloadFileToPath("https://example.com/archive.bin", dest, {
+				retries: 3,
+				retryDelayMs: 0,
+				idleTimeoutMs: 10000,
+			});
+			assert.strictEqual(calls.length, 2);
+			assert.strictEqual(result.attempts, 2);
+			assert.strictEqual(result.filename, "archive.bin");
+			assert.strictEqual(result.totalSize, 11);
+			assert.strictEqual(result.receivedBytes, 11);
+			assert.strictEqual(fs.readFileSync(dest, "utf8"), "hello world");
+		} finally {
+			globalThis.fetch = originalFetch;
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	});
+
+	it("restarts from zero when the server ignores Range", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dl-restart-"));
+		const dest = path.join(tmpDir, "file.txt");
+		const originalFetch = globalThis.fetch;
+		let callCount = 0;
+
+		globalThis.fetch = async (_url, init) => {
+			callCount++;
+			if (callCount === 1) {
+				return new Response(makeFailingStream(["abc"]), {
+					status: 200,
+					headers: { "content-length": "6" },
+				});
+			}
+			assert.strictEqual(init.headers.Range, "bytes=3-");
+			return new Response(makeChunkStream(["abcdef"]), {
+				status: 200,
+				headers: { "content-length": "6" },
+			});
+		};
+
+		try {
+			const result = await downloadFileToPath("https://example.com/file.txt", dest, {
+				retries: 3,
+				retryDelayMs: 0,
+				idleTimeoutMs: 10000,
+			});
+			assert.strictEqual(callCount, 2);
+			assert.strictEqual(result.totalSize, 6);
+			assert.strictEqual(fs.readFileSync(dest, "utf8"), "abcdef");
+		} finally {
+			globalThis.fetch = originalFetch;
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	});
+
+	it("fails immediately on non-retryable HTTP errors", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dl-404-"));
+		const dest = path.join(tmpDir, "missing.bin");
+		const originalFetch = globalThis.fetch;
+		let callCount = 0;
+
+		globalThis.fetch = async () => {
+			callCount++;
+			return new Response(null, { status: 404, statusText: "Not Found" });
+		};
+
+		try {
+			await assert.rejects(
+				() => downloadFileToPath("https://example.com/missing.bin", dest, { retries: 3, retryDelayMs: 0 }),
+				/404/
+			);
+			assert.strictEqual(callCount, 1);
+		} finally {
+			globalThis.fetch = originalFetch;
+			fs.rmSync(tmpDir, { recursive: true, force: true });
 		}
 	});
 });

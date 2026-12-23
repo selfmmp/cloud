@@ -78,23 +78,52 @@ function getBotApiUrl(apiBase, botToken, method) {
 /**
  * ویرایش یک پیام در بله یا تلگرام
  */
-async function editPlatformMessage(apiBase, botToken, chatId, messageId, text, replyMarkup = null) {
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function editPlatformMessage(
+	apiBase,
+	botToken,
+	chatId,
+	messageId,
+	text,
+	replyMarkup = null,
+	options = {}
+) {
 	if (!apiBase || !botToken || !chatId || !messageId) return;
-	try {
-		const payload = {
-			chat_id: chatId,
-			message_id: messageId,
-			text: text,
-		};
-		if (replyMarkup) payload.reply_markup = replyMarkup;
-		await fetch(getBotApiUrl(apiBase, botToken, "editMessageText"), {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(payload),
-		});
-	} catch (err) {
-		console.warn("عدم امکان ویرایش پیام:", err.message);
+	const retries = options.retries ?? 2;
+	const timeoutMs = options.timeoutMs ?? 15000;
+	const payload = {
+		chat_id: chatId,
+		message_id: messageId,
+		text: text,
+	};
+	if (replyMarkup) payload.reply_markup = replyMarkup;
+
+	let lastError = null;
+	for (let attempt = 1; attempt <= retries; attempt++) {
+		try {
+			const res = await fetch(getBotApiUrl(apiBase, botToken, "editMessageText"), {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(payload),
+				signal: AbortSignal.timeout(timeoutMs),
+			});
+			if (res.ok === false) {
+				const errText = typeof res.text === "function" ? await res.text().catch(() => "") : "";
+				throw new Error(`[${res.status}] ${errText || res.statusText || "HTTP error"}`);
+			}
+			const data = typeof res.json === "function" ? await res.json().catch(() => null) : null;
+			if (data && data.ok === false) {
+				if (/message is not modified/i.test(String(data.description || ""))) return;
+				throw new Error(data.description || "Bot API rejected message edit");
+			}
+			return;
+		} catch (err) {
+			lastError = err;
+			if (attempt < retries) await sleep(Math.min(1000 * attempt, 3000));
+		}
 	}
+	console.warn("عدم امکان ویرایش پیام:", lastError?.message || "unknown error");
 }
 
 /**
@@ -200,6 +229,144 @@ function formatSeconds(secs) {
 	const m = Math.floor(secs / 60);
 	const s = Math.floor(secs % 60);
 	return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+}
+
+/**
+ * تجزیه هدر Content-Range برای ادامه‌ی دانلود از نقطه‌ی قطع‌شده
+ */
+function parseContentRange(value) {
+	if (!value) return null;
+	const match = String(value).match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
+	if (!match) return null;
+	return {
+		start: Number(match[1]),
+		end: Number(match[2]),
+		total: match[3] === "*" ? 0 : Number(match[3]),
+	};
+}
+
+/**
+ * دانلود مستقیم یک فایل به فایل موقت با تلاش مجدد و ادامه از نقطه‌ی قطع (HTTP Range)
+ */
+async function downloadFileToPath(url, destinationPath, options = {}) {
+	const retries = options.retries ?? 5;
+	const retryDelayMs = options.retryDelayMs ?? 1500;
+	const idleTimeoutMs = options.idleTimeoutMs ?? 60000;
+	const onProgress = options.onProgress || (() => {});
+	let received = 0;
+	let totalSize = 0;
+	let filename = extractFilename(url, null);
+	let lastError = null;
+
+	for (let attempt = 1; attempt <= retries; attempt++) {
+		let handle = null;
+		let controller = null;
+		let idleTimer = null;
+		const resetIdleTimer = () => {
+			if (idleTimer) clearTimeout(idleTimer);
+			idleTimer = setTimeout(() => controller?.abort(new Error("Download stalled")), idleTimeoutMs);
+		};
+
+		try {
+			const headers = { "Accept-Encoding": "identity" };
+			if (received > 0) headers.Range = `bytes=${received}-`;
+
+			controller = new AbortController();
+			resetIdleTimer();
+			const res = await fetch(url, { headers, signal: controller.signal });
+
+			if (res.status === 416 && received > 0) {
+				if (totalSize > 0 && received >= totalSize) {
+					clearTimeout(idleTimer);
+					return { filename, totalSize, receivedBytes: received, attempts: attempt };
+				}
+				received = 0;
+				throw new Error("Server rejected resume range; restarting download");
+			}
+
+			if (!res.ok) {
+				const err = new Error(`Download server error: ${res.status} ${res.statusText || ""}`.trim());
+				err.status = res.status;
+				err.retryable = res.status === 408 || res.status === 425 || res.status === 429 || res.status >= 500;
+				throw err;
+			}
+
+			const contentDisposition = res.headers?.get?.("content-disposition");
+			if (contentDisposition) filename = extractFilename(url, contentDisposition);
+
+			const contentLength = Number(res.headers?.get?.("content-length") || 0);
+			const contentEncoding = (res.headers?.get?.("content-encoding") || "").toLowerCase();
+			const contentRange = parseContentRange(res.headers?.get?.("content-range"));
+			let append = false;
+
+			if (received > 0 && res.status === 206) {
+				if (!contentRange || contentRange.start !== received) {
+					received = 0;
+					throw new Error("Server returned an unexpected Content-Range; restarting download");
+				}
+				append = true;
+				if (contentRange.total > 0) totalSize = contentRange.total;
+			} else if (res.status === 200) {
+				if (received > 0) {
+					console.warn(`Server ignored resume range at ${received} bytes; restarting from zero.`);
+					received = 0;
+				}
+				totalSize = contentEncoding && contentEncoding !== "identity" ? 0 : contentLength > 0 ? contentLength : 0;
+			} else if (res.status === 206) {
+				if (!contentRange || contentRange.start !== 0) {
+					throw new Error("Server returned an unexpected Content-Range");
+				}
+				totalSize =
+					contentRange.total > 0
+						? contentRange.total
+						: contentEncoding && contentEncoding !== "identity"
+							? 0
+							: contentLength;
+			} else {
+				throw new Error(`Unexpected download response status: ${res.status}`);
+			}
+
+			if (!res.body) throw new Error("Download response has no body");
+
+			resetIdleTimer();
+			handle = await fs.promises.open(destinationPath, append ? "a" : "w");
+			const reader = res.body.getReader();
+			while (true) {
+				resetIdleTimer();
+				const { done, value } = await reader.read();
+				if (done) break;
+				if (!value || value.length === 0) continue;
+				const buf = Buffer.from(value);
+				await handle.write(buf);
+				received += buf.length;
+				onProgress(received, totalSize);
+			}
+			await handle.close();
+			handle = null;
+			clearTimeout(idleTimer);
+
+			if (totalSize > 0 && received < totalSize) {
+				throw new Error(`Incomplete download (${received}/${totalSize} bytes)`);
+			}
+			return { filename, totalSize: totalSize > 0 ? totalSize : received, receivedBytes: received, attempts: attempt };
+		} catch (err) {
+			clearTimeout(idleTimer);
+			if (handle) {
+				try {
+					await handle.close();
+				} catch {}
+			}
+			lastError = err;
+			if (err.status && err.retryable === false) throw err;
+			if (attempt >= retries) break;
+			console.warn(`Download attempt ${attempt}/${retries} failed at ${received} bytes: ${err.message}. Retrying...`);
+			if (retryDelayMs > 0) await sleep(Math.min(retryDelayMs * attempt, 10000));
+		}
+	}
+
+	const error = new Error(`Download failed after ${retries} attempts: ${lastError?.message || lastError}`);
+	error.cause = lastError;
+	throw error;
 }
 
 /**
@@ -355,11 +522,11 @@ async function runDownloader() {
 		buildCancelKeyboard()
 	);
 
-	let response = null;
 	let filename = `download_${Date.now()}`;
 	let totalSize = 0;
 	let tempRepoDir = null;
 	let tempZipPath = null;
+	let tempDownloadPath = null;
 
 	// مدیریت کنسل شدن دانلود (سیگنال‌های ارسالی از گیت‌هاب اکشنز هنگام cancel)
 	let cancelled = false;
@@ -367,6 +534,7 @@ async function runDownloader() {
 		try {
 			if (tempRepoDir && fs.existsSync(tempRepoDir)) fs.rmSync(tempRepoDir, { recursive: true, force: true });
 			if (tempZipPath && fs.existsSync(tempZipPath)) fs.unlinkSync(tempZipPath);
+			if (tempDownloadPath && fs.existsSync(tempDownloadPath)) fs.unlinkSync(tempDownloadPath);
 		} catch {}
 	};
 	const handleCancelSignal = async (signal) => {
@@ -431,24 +599,82 @@ async function runDownloader() {
 			process.exit(1);
 		}
 	} else {
-		// Direct web download mode
-		try {
-			console.log(downloadUrl);
-			response = await fetch(downloadUrl);
-			if (!response.ok) {
-				throw new Error(`Download server error: ${response.status} ${response.statusText}`);
+		// Direct web download mode: download to a temp file with retry/resume so
+		// an upstream connection drop does not lose already-downloaded bytes.
+		tempDownloadPath = path.join(os.tmpdir(), `download_${Date.now()}_${process.pid}`);
+
+		const downloadStartedAt = Date.now();
+		let lastDownloadProgressEdit = 0;
+		let activeProgressEdit = null;
+
+		const scheduleDownloadProgress = (downloadedBytes, downloadTotalBytes) => {
+			const now = Date.now();
+			if (now - lastDownloadProgressEdit < 2500 || activeProgressEdit) return;
+			lastDownloadProgressEdit = now;
+			const elapsedSec = Math.max(0.001, (now - downloadStartedAt) / 1000);
+			const speedBps = downloadedBytes / elapsedSec;
+			const etaSec =
+				downloadTotalBytes > 0 && speedBps > 0
+					? Math.max(0, downloadTotalBytes - downloadedBytes) / speedBps
+					: 0;
+			const pct = downloadTotalBytes > 0 ? Math.min(100, (downloadedBytes / downloadTotalBytes) * 100) : 0;
+			const filled = downloadTotalBytes > 0 ? Math.round(pct / 10) : 3;
+			const gauge = "▰".repeat(filled) + "▱".repeat(10 - filled);
+			const text =
+				`📥 Downloading...\n\n` +
+				`${gauge} ${downloadTotalBytes > 0 ? `${pct.toFixed(1)}%` : "Processing"}\n` +
+				`📊 Size: ${formatBytes(downloadedBytes)} / ${downloadTotalBytes > 0 ? formatBytes(downloadTotalBytes) : "Unknown"}\n` +
+				`🚀 Speed: ${formatBytes(speedBps)}/s\n` +
+				`⏱ Time: ${formatSeconds(elapsedSec)} | Remaining: ${formatSeconds(etaSec)}`;
+			const promise = editPlatformMessage(
+				apiBase,
+				botToken,
+				userChatId,
+				progressMsgId,
+				text,
+				buildCancelKeyboard(),
+				{ retries: 1, timeoutMs: 10000 }
+			).finally(() => {
+				if (activeProgressEdit === promise) activeProgressEdit = null;
+			});
+			activeProgressEdit = promise;
+		};
+
+		const flushProgressEdit = async () => {
+			if (activeProgressEdit) {
+				await activeProgressEdit;
+				activeProgressEdit = null;
 			}
+		};
+
+		try {
+			console.log(`Downloading direct URL: ${downloadUrl}`);
+			const downloaded = await downloadFileToPath(downloadUrl, tempDownloadPath, {
+				retries: 5,
+				onProgress: scheduleDownloadProgress,
+			});
+			filename = downloaded.filename;
+			totalSize = downloaded.receivedBytes;
+			console.log(
+				`Direct download complete: ${filename} (${formatBytes(totalSize)}), attempts: ${downloaded.attempts}`
+			);
+			await flushProgressEdit();
+			await editPlatformMessage(
+				apiBase,
+				botToken,
+				userChatId,
+				progressMsgId,
+				`📥 Download complete: ${filename}\n💾 Size: ${formatBytes(totalSize)}\n⏳ Processing and uploading chunks...`,
+				buildCancelKeyboard()
+			);
 		} catch (err) {
+			await flushProgressEdit();
 			const msg = `❌ Error downloading file:\n${err.message}`;
 			console.error(msg);
 			await editPlatformMessage(apiBase, botToken, userChatId, progressMsgId, msg);
+			cleanupTempFiles();
 			process.exit(1);
 		}
-
-		const contentDisposition = response.headers.get("content-disposition");
-		filename = extractFilename(downloadUrl, contentDisposition);
-		const contentLengthHeader = response.headers.get("content-length");
-		totalSize = contentLengthHeader ? parseInt(contentLengthHeader, 10) : 0;
 	}
 
 	// آماده‌سازی سایفر استریم پیوسته در صورت فعال بودن رمزنگاری
@@ -474,7 +700,7 @@ async function runDownloader() {
 		currentChunkBytes += streamIv.length;
 	}
 
-	const dataStream = createDataStream(response, tempZipPath);
+	const dataStream = createDataStream(null, tempDownloadPath || tempZipPath);
 
 	for await (const chunk of dataStream) {
 		if (cancelled) break;
@@ -527,7 +753,8 @@ async function runDownloader() {
 				userChatId,
 				progressMsgId,
 				progressText,
-				buildCancelKeyboard()
+				buildCancelKeyboard(),
+				{ retries: 1, timeoutMs: 10000 }
 			);
 		}
 
@@ -673,11 +900,8 @@ async function runDownloader() {
 		console.error("خطا در ارسال فایل مانیفست نهایی:", err.message);
 	}
 
-	// پاکسازی فایل‌های موقت ریپازیتوری در پایان فرآیند
-	try {
-		if (tempRepoDir && fs.existsSync(tempRepoDir)) fs.rmSync(tempRepoDir, { recursive: true, force: true });
-		if (tempZipPath && fs.existsSync(tempZipPath)) fs.unlinkSync(tempZipPath);
-	} catch {}
+	// پاکسازی فایل‌های موقت ریپازیتوری/دانلود در پایان فرآیند
+	cleanupTempFiles();
 }
 
 export {
@@ -686,6 +910,8 @@ export {
 	formatBytes,
 	formatSeconds,
 	extractFilename,
+	parseContentRange,
+	downloadFileToPath,
 	loadConfig,
 	resolveDownloadUrl,
 	isGitRepoUrl,
