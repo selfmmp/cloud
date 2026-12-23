@@ -13,10 +13,10 @@ const EXAMPLE_DATA_FILE = path.join(ROOT_DIR, "data", "data.json.example");
 /**
  * بارگذاری تنظیمات
  */
-function loadData(secret) {
+function loadData(secret, targetFile = DATA_FILE) {
 	let rawBuffer = null;
-	if (fs.existsSync(DATA_FILE)) {
-		rawBuffer = fs.readFileSync(DATA_FILE);
+	if (fs.existsSync(targetFile)) {
+		rawBuffer = fs.readFileSync(targetFile);
 	} else if (fs.existsSync(EXAMPLE_DATA_FILE)) {
 		rawBuffer = fs.readFileSync(EXAMPLE_DATA_FILE);
 	}
@@ -28,8 +28,8 @@ function loadData(secret) {
 		encryption_enabled: true,
 		chunk_size_mb: 20,
 		bale_storage_channel_id: "",
+		telegram_storage_channel_id: "",
 		target_channels: [],
-		last_ids: {},
 	};
 
 	if (!rawBuffer || rawBuffer.length === 0) return defaultData;
@@ -52,16 +52,16 @@ function loadData(secret) {
 /**
  * ذخیره تنظیمات با رمزنگاری
  */
-function saveData(data, secret) {
-	const dir = path.dirname(DATA_FILE);
+function saveData(data, secret, targetFile = DATA_FILE) {
+	const dir = path.dirname(targetFile);
 	if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 
 	const jsonStr = JSON.stringify(data, null, 2);
 	if (data.encryption_enabled !== false && secret) {
 		const encrypted = encryptAes(jsonStr, secret);
-		fs.writeFileSync(DATA_FILE, encrypted);
+		fs.writeFileSync(targetFile, encrypted);
 	} else {
-		fs.writeFileSync(DATA_FILE, jsonStr + "\n", "utf-8");
+		fs.writeFileSync(targetFile, jsonStr + "\n", "utf-8");
 	}
 }
 
@@ -76,6 +76,10 @@ async function notifyAdmin(text, encrypt = true) {
 	const secret = process.env.AES_SECRET;
 
 	if (!chatId) return;
+	if (encrypt && !secret) {
+		console.error("AES_SECRET is required to send encrypted manager messages; refusing plaintext send.");
+		return;
+	}
 
 	let outboundText = text;
 	let outboundBuffer = null;
@@ -243,9 +247,11 @@ function resolveChannelInput(input, secret) {
 function resolveProtectedConfig(key, value, secret) {
 	const protectedKeys = [
 		"bale_enabled",
+		"telegram_enabled",
 		"workflow_enabled",
 		"chunk_size_mb",
 		"bale_storage_channel_id",
+		"telegram_storage_channel_id",
 		"add_channel",
 		"remove_channel",
 		"set_channels",
@@ -261,7 +267,7 @@ function resolveProtectedConfig(key, value, secret) {
 
 	const rawVal = payloadRes.rawValue;
 
-	if (["bale_enabled", "workflow_enabled"].includes(key)) {
+	if (["bale_enabled", "telegram_enabled", "workflow_enabled"].includes(key)) {
 		const lower = rawVal.toLowerCase();
 		if (["false", "0", "off", "disable", "disabled"].includes(lower)) {
 			return { ok: true, value: false, isProtected: true, ts: payloadRes.ts };
@@ -283,7 +289,7 @@ function resolveProtectedConfig(key, value, secret) {
 		return { ok: true, value: num, isProtected: true, ts: payloadRes.ts };
 	}
 
-	if (key === "bale_storage_channel_id") {
+	if (key === "bale_storage_channel_id" || key === "telegram_storage_channel_id") {
 		if (!rawVal) return { ok: false, error: "empty_storage_id", isProtected: true };
 		return { ok: true, value: rawVal, isProtected: true, ts: payloadRes.ts };
 	}
@@ -434,7 +440,7 @@ async function main() {
 					return;
 				}
 
-				if (key === "bale_enabled" || key === "workflow_enabled") {
+				if (["bale_enabled", "telegram_enabled", "workflow_enabled"].includes(key)) {
 					if (protectedRes.value === "toggle") {
 						config[key] = !config[key];
 					} else {
@@ -444,6 +450,8 @@ async function main() {
 					config.chunk_size_mb = protectedRes.value;
 				} else if (key === "bale_storage_channel_id") {
 					config.bale_storage_channel_id = protectedRes.value;
+				} else if (key === "telegram_storage_channel_id") {
+					config.telegram_storage_channel_id = protectedRes.value;
 				} else if (key === "add_channel") {
 					if (!config.target_channels) config.target_channels = [];
 					const clean = protectedRes.value.replace(/^@/, "").trim();
@@ -535,22 +543,26 @@ async function main() {
 		}
 
 		case "repo_backup": {
+			if (!secret) {
+				await notifyAdmin("❌ Error: AES_SECRET is required for encrypted repository backup.");
+				return;
+			}
 			await notifyAdmin("📦 Creating encrypted repository backup...");
 			try {
 				const zipPath = path.join(ROOT_DIR, "repo_backup.zip");
-				execSync(`zip -r ${zipPath} . -x "node_modules/*" ".git/*" ".wrangler/*" "*.zip"`, {
-					cwd: ROOT_DIR,
-				});
+				execSync(
+					`zip -r ${zipPath} . -x "node_modules/*" ".git/*" ".wrangler/*" ".self-cache/*" ".dev.vars*" ".env*" "cli/*" "temp_worker.zip" "*.zip"`,
+					{ cwd: ROOT_DIR }
+				);
 
 				const zipData = fs.readFileSync(zipPath);
 				fs.unlinkSync(zipPath);
 
-				const encrypted = secret ? encryptAes(zipData, secret) : zipData;
-				const backupFilename = secret ? "repo_backup.enc" : "repo_backup.zip";
+				const encrypted = encryptAes(zipData, secret);
 
 				await sendEncryptedDocument(
 					encrypted,
-					backupFilename,
+					"repo_backup.enc",
 					"🔒 Your full encrypted repository backup is ready."
 				);
 			} catch (err) {
@@ -596,6 +608,10 @@ async function main() {
 		}
 
 		case "scrape_channel": {
+			if (!secret) {
+				await notifyAdmin("❌ Error: AES_SECRET is required for channel scraping.");
+				return;
+			}
 			const rawChannel = process.env.CHANNEL_NAME || process.env.CONFIG_KEY;
 			const limit = parseInt(process.env.MESSAGE_LIMIT || process.env.CONFIG_VALUE || "50", 10);
 
@@ -626,7 +642,7 @@ async function main() {
 					},
 				];
 				const jsonStr = JSON.stringify(channelData, null, 2);
-				const encryptedPayload = secret ? encryptAes(jsonStr, secret) : Buffer.from(jsonStr, "utf-8");
+				const encryptedPayload = encryptAes(jsonStr, secret);
 
 				await sendEncryptedDocument(
 					encryptedPayload,

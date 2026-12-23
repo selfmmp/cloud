@@ -229,6 +229,23 @@ async function sendToBale(botToken, chatId, payloadBuffer) {
 }
 
 /**
+ * ذخیره پیکربندی در data/data.json (با رمزنگاری در صورت فعال بودن)
+ */
+function saveData(data, secret, targetFile = DATA_FILE) {
+	const dir = path.dirname(targetFile);
+	if (!fs.existsSync(dir)) {
+		fs.mkdirSync(dir, { recursive: true });
+	}
+
+	const jsonStr = JSON.stringify(data, null, 2);
+	if (data.encryption_enabled !== false && secret) {
+		fs.writeFileSync(targetFile, encryptAes(jsonStr, secret));
+	} else {
+		fs.writeFileSync(targetFile, `${jsonStr}\n`, "utf-8");
+	}
+}
+
+/**
  * بارگذاری پیکربندی ثابت از data/data.json
  * (last_ids دیگر اینجا نگه‌داری نمی‌شود و از KV خوانده می‌شود)
  */
@@ -391,6 +408,7 @@ export {
 	sendToTelegram,
 	sendToBale,
 	loadData,
+	saveData,
 	loadLastIdsFromKv,
 	saveLastIdsToKv,
 	main,

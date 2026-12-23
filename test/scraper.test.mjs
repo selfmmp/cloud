@@ -33,6 +33,22 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 describe("scrapeTelegramChannel", () => {
+	function makeMessageHtml(id, text) {
+		return `<div class="tgme_widget_message_bubble"><div class="tgme_widget_message" data-post="durov/${id}">` +
+			`<time datetime="2026-01-01T00:00:${String(id % 60).padStart(2, "0")}+00:00"></time>` +
+			`<div class="tgme_widget_message_text">${text}</div></div></div>`;
+	}
+
+	async function withMockFetch(handler, fn) {
+		const originalFetch = globalThis.fetch;
+		globalThis.fetch = handler;
+		try {
+			return await fn();
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
+	}
+
 	it("returns empty array for empty channel name", async () => {
 		const result = await scrapeTelegramChannel("", 50);
 		assert.deepStrictEqual(result.messages, []);
@@ -40,35 +56,50 @@ describe("scrapeTelegramChannel", () => {
 	});
 
 	it("correctly scrapes and parses a public channel", async () => {
-		const result = await scrapeTelegramChannel("durov", 0);
-		assert.ok(Array.isArray(result.messages));
-		assert.ok(result.messages.length > 0);
-		assert.ok(result.latestId > 0);
-
-		const firstMsg = result.messages[0];
-		assert.strictEqual(firstMsg.channel, "@durov");
-		assert.ok(typeof firstMsg.message_id === "number");
-		assert.ok(typeof firstMsg.link === "string");
-		assert.ok(firstMsg.link.includes("https://t.me/durov/"));
-		assert.ok(result.messages[0].message_id >= result.messages[result.messages.length - 1].message_id);
+		const html = makeMessageHtml(101, "newer") + makeMessageHtml(100, "older");
+		await withMockFetch(async (url) => {
+			assert.ok(String(url).includes("https://t.me/s/durov"));
+			return { ok: true, text: async () => html };
+		}, async () => {
+			const result = await scrapeTelegramChannel("durov", 0);
+			assert.strictEqual(result.messages.length, 2);
+			assert.strictEqual(result.latestId, 101);
+			const firstMsg = result.messages[0];
+			assert.strictEqual(firstMsg.channel, "@durov");
+			assert.strictEqual(firstMsg.message_id, 101);
+			assert.strictEqual(firstMsg.link, "https://t.me/durov/101");
+			assert.strictEqual(firstMsg.text, "newer");
+			assert.ok(result.messages[0].message_id > result.messages[1].message_id);
+		});
 	});
 
 	it("filters messages strictly greater than lastMessageId", async () => {
-		const initial = await scrapeTelegramChannel("durov", 0);
-		assert.ok(initial.messages.length > 1);
+		const html = makeMessageHtml(103, "three") + makeMessageHtml(102, "two") + makeMessageHtml(101, "one");
+		await withMockFetch(async () => ({ ok: true, text: async () => html }), async () => {
+			const initial = await scrapeTelegramChannel("durov", 0);
+			assert.strictEqual(initial.latestId, 103);
 
-		const lastId = initial.latestId;
-		const updated = await scrapeTelegramChannel("durov", lastId);
-		assert.strictEqual(updated.messages.length, 0);
-		assert.strictEqual(updated.latestId, lastId);
+			const updated = await scrapeTelegramChannel("durov", initial.latestId);
+			assert.strictEqual(updated.messages.length, 0);
+			assert.strictEqual(updated.latestId, initial.latestId);
+		});
 	});
 
 	it("correctly scrapes latest N messages with pagination using scrapeLatestMessages (newest first)", async () => {
-		const messages = await scrapeLatestMessages("durov", 30);
-		assert.ok(Array.isArray(messages));
-		assert.ok(messages.length >= 20); // Telegram provides 20-30 messages across pages
-		assert.ok(messages[0].message_id >= messages[messages.length - 1].message_id);
-		assert.strictEqual(messages[0].channel, "@durov");
+		const pageOne = Array.from({ length: 10 }, (_, i) => makeMessageHtml(120 - i, `p1-${i}`)).join("");
+		const pageTwo = Array.from({ length: 10 }, (_, i) => makeMessageHtml(110 - i, `p2-${i}`)).join("");
+
+		await withMockFetch(async (url) => {
+			const html = String(url).includes("?before=111") ? pageTwo : pageOne;
+			return { ok: true, text: async () => html };
+		}, async () => {
+			const messages = await scrapeLatestMessages("durov", 30);
+			assert.strictEqual(messages.length, 20);
+			assert.strictEqual(messages[0].message_id, 120);
+			assert.strictEqual(messages[messages.length - 1].message_id, 101);
+			assert.strictEqual(messages[0].channel, "@durov");
+			assert.ok(messages[0].message_id >= messages[messages.length - 1].message_id);
+		});
 	});
 });
 
@@ -168,6 +199,11 @@ describe("Downloader Helper Functions", () => {
 
 		assert.strictEqual(resolveDownloadUrl(hexCipher, secret), directUrl);
 		assert.strictEqual(resolveDownloadUrl(aesPrefixed, secret), directUrl);
+
+		// Timestamped payload (Anti-Replay format) should also resolve
+		const ts = Math.floor(Date.now() / 1000);
+		const tsCipher = "aes:" + encryptAes(`${ts}:${directUrl}`, secret).toString("hex");
+		assert.strictEqual(resolveDownloadUrl(tsCipher, secret), directUrl);
 	});
 
 	it("retries upload 3 times on network failure and handles success", async () => {
@@ -231,8 +267,8 @@ describe("loadData and saveData with encryption and switches", () => {
 				encryption_enabled: true,
 				chunk_size_mb: 50,
 				bale_storage_channel_id: "test_channel",
+				telegram_storage_channel_id: "tg_test_channel",
 				target_channels: ["durov"],
-				last_ids: { durov: 999 },
 			};
 
 			saveData(testConfig, secret, tempTestFile);
@@ -248,7 +284,8 @@ describe("loadData and saveData with encryption and switches", () => {
 			assert.strictEqual(loaded.bale_enabled, true);
 			assert.strictEqual(loaded.chunk_size_mb, 50);
 			assert.strictEqual(loaded.bale_storage_channel_id, "test_channel");
-			assert.strictEqual(loaded.last_ids.durov, 999);
+			assert.strictEqual(loaded.telegram_storage_channel_id, "tg_test_channel");
+			assert.deepStrictEqual(loaded.target_channels, ["durov"]);
 		} finally {
 			if (fs.existsSync(tempTestFile)) {
 				fs.unlinkSync(tempTestFile);

@@ -1,19 +1,64 @@
-# مقادیر محرمانه محلی (برای محیط لوکال با wrangler dev):
-# در کلادفلیر واقعی، این‌ها را با دستور wrangler secret put تنظیم کنید.
+# Local secrets and variables for `wrangler dev` / local scripts.
+# Copy to `.dev.vars` and fill in values. In production, set Worker secrets with
+# `npx wrangler secret put <NAME> --config <wrangler config>` and configure
+# GitHub Actions secrets/variables in the repository settings.
+#
+# Public Worker variables are defined in `wrangler.jsonc` / `wrangler.bale.jsonc`:
+#   GITHUB_OWNER="selfmmp"
+#   GITHUB_REPO="cloud"
+#   GITHUB_BRANCH="main"
+# Keep those public values aligned with the repository that hosts the Actions
+# workflows. Never put token values in tracked files.
 
-# ۱. توکن ربات تلگرام (برای ورکر تلگرام)
+# --- Telegram Worker (src/index.js) ---
+# Telegram bot token from @BotFather.
 BOT_TOKEN="123456789:ABCDefGhIJKlmNoPQRsTUVwxyZ"
-
-# ۲. توکن بازوی بله (برای ورکر بله و اسکرپر)
-BALE_BOT_TOKEN="123456789:ABCDefGhIJKlmNoPQRsTUVwxyZ"
-
-# ۳. شناسه چت یا کانال بله (برای اسکریپت اسکرپر)
-BALE_CHAT_ID="123456789"
-
-# ۴. کلید رمزنگاری AES برای رمزنگاری data.json و پیام‌ها (برای گیت‌هاب سکرتز و مدیریت لوکال)
-AES_SECRET="MyStrongSecretKey_123456"
-
-# ۵. توکن دسترسی گیت‌هاب (Personal Access Token) با دسترسی repo یا actions:write
+# Telegram chat ID allowed to use the bot (also receives manager output).
+ADMIN_CHAT_ID="123456789"
+# GitHub token with workflow dispatch access (Actions: write / repo scope).
 GITHUB_TOKEN="ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 
+# --- Bale Worker (src/bale.js) ---
+# Bale bot token from Bale BotFather. Falls back to BOT_TOKEN only if unset.
+BALE_BOT_TOKEN="123456789:ABCDefGhIJKlmNoPQRsTUVwxyZ"
+# ADMIN_CHAT_ID above is also used by the Bale worker for Bale chat IDs.
+# Note: if both Workers share one .dev.vars file, use separate local env files
+# or adjust ADMIN_CHAT_ID for the platform you are testing locally.
 
+# --- Scraper (scripts/scrape.js) ---
+# Destination chats for scraped messages. Set the pairs you use:
+MY_CHAT_ID="123456789"
+BALE_CHAT_ID="123456789"
+# Optional fallback comma-separated target channels when data.json has none.
+TARGET_CHANNELS="channel_one,channel_two"
+
+# --- Stream downloader (scripts/stream_downloader.js) ---
+# Storage channels where encrypted chunks are uploaded:
+BALE_STORAGE_CHANNEL_ID="-1001234567890"
+TELEGRAM_STORAGE_CHANNEL_ID="-1001234567890"
+# Optional chunk size override in MB (capped at 40 MB).
+CHUNK_SIZE_MB="20"
+# Local platform selection for scripts/downloader (bale | telegram).
+PLATFORM="bale"
+
+# --- Shared AES key (required) ---
+# Used for data.json encryption, encrypted chat commands (Anti-Replay),
+# downloader output and CLI tools. Keep it secret and stable.
+AES_SECRET="MyStrongSecretKey_123456"
+
+# --- Cloudflare API / KV (GitHub Actions scraper) ---
+# Used by scripts/scrape.js to read/write the LAST_IDS state in Cloudflare KV,
+# and by `wrangler deploy` in the manage workflow.
+CLOUDFLARE_API_TOKEN="cf_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+CLOUDFLARE_ACCOUNT_ID="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+CLOUDFLARE_KV_NAMESPACE_ID="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+
+# --- Workflow / manager-only variables ---
+# These are supplied by the Workers through GitHub `workflow_dispatch` inputs;
+# they are not needed in `.dev.vars` unless you run the scripts manually:
+#   ACTION, CONFIG_KEY, CONFIG_VALUE, WORKER_TYPE, WORKER_PAYLOAD,
+#   NEW_REPO_NAME, CHANNEL_NAME, MESSAGE_LIMIT, ADMIN_CHAT_ID
+# Downloader workflow inputs / automatic GitHub values:
+#   DOWNLOAD_URL, USER_CHAT_ID, PROGRESS_MSG_ID, GITHUB_RUN_ID
+# `GITHUB_RUN_ID` is provided automatically by GitHub Actions and is used to
+# render the cancel-download button.

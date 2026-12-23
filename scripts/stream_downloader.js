@@ -33,8 +33,8 @@ function loadConfig(secret) {
 		encryption_enabled: true,
 		chunk_size_mb: 20,
 		bale_storage_channel_id: "",
+		telegram_storage_channel_id: "",
 		target_channels: [],
-		last_ids: {},
 	};
 
 	if (!rawBuffer || rawBuffer.length === 0) return defaultConfig;
@@ -69,10 +69,17 @@ function buildCancelKeyboard() {
 }
 
 /**
- * ارسال یا ویرایش پیام در بله
+ * ساخت آدرس Bot API برای پلتفرم انتخاب‌شده (bale | telegram)
  */
-async function editBaleMessage(botToken, chatId, messageId, text, replyMarkup = null) {
-	if (!botToken || !chatId || !messageId) return;
+function getBotApiUrl(apiBase, botToken, method) {
+	return `${apiBase}/bot${botToken}/${method}`;
+}
+
+/**
+ * ویرایش یک پیام در بله یا تلگرام
+ */
+async function editPlatformMessage(apiBase, botToken, chatId, messageId, text, replyMarkup = null) {
+	if (!apiBase || !botToken || !chatId || !messageId) return;
 	try {
 		const payload = {
 			chat_id: chatId,
@@ -80,37 +87,48 @@ async function editBaleMessage(botToken, chatId, messageId, text, replyMarkup = 
 			text: text,
 		};
 		if (replyMarkup) payload.reply_markup = replyMarkup;
-		await fetch(`https://tapi.bale.ai/bot${botToken}/editMessageText`, {
+		await fetch(getBotApiUrl(apiBase, botToken, "editMessageText"), {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify(payload),
 		});
 	} catch (err) {
-		console.warn("عدم امکان ویرایش پیام در بله:", err.message);
+		console.warn("عدم امکان ویرایش پیام:", err.message);
 	}
 }
 
 /**
- * ارسال پیام جدید در بله
+ * دریافت file_path از تلگرام جهت امکان دانلود پارت‌ها در CLI
  */
-async function sendBaleMessage(botToken, chatId, text) {
-	if (!botToken || !chatId) return;
+async function getTelegramFilePath(botToken, fileId) {
+	if (!botToken || !fileId) return null;
 	try {
-		const res = await fetch(`https://tapi.bale.ai/bot${botToken}/sendMessage`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ chat_id: chatId, text: text }),
-		});
-		return await res.json();
+		const res = await fetch(
+			getBotApiUrl("https://api.telegram.org", botToken, "getFile") +
+				`?file_id=${encodeURIComponent(fileId)}`
+		);
+		if (!res.ok) return null;
+		const data = await res.json();
+		return data.ok && data.result?.file_path ? data.result.file_path : null;
 	} catch (err) {
-		console.error("خطا در ارسال پیام به بله:", err.message);
+		console.warn("خطا در دریافت file_path از تلگرام:", err.message);
+		return null;
 	}
 }
 
 /**
  * آپلود یک پارت به کانال با مکانیزم ۳ بار تلاش مجدد (Retry)
+ * platform به صورت پیش‌فرض bale است تا سازگاری API قبلی حفظ شود.
  */
-async function uploadPartWithRetry(botToken, channelId, partBuffer, partFilename, retries = 3) {
+async function uploadPartWithRetry(
+	botToken,
+	channelId,
+	partBuffer,
+	partFilename,
+	retries = 3,
+	platform = "bale"
+) {
+	const apiBase = platform === "telegram" ? "https://api.telegram.org" : "https://tapi.bale.ai";
 	let attempt = 0;
 	let lastError = "خطای نامشخص";
 	while (attempt < retries) {
@@ -124,7 +142,7 @@ async function uploadPartWithRetry(botToken, channelId, partBuffer, partFilename
 				partFilename
 			);
 
-			const res = await fetch(`https://tapi.bale.ai/bot${botToken}/sendDocument`, {
+			const res = await fetch(getBotApiUrl(apiBase, botToken, "sendDocument"), {
 				method: "POST",
 				body: formData,
 			});
@@ -133,9 +151,15 @@ async function uploadPartWithRetry(botToken, channelId, partBuffer, partFilename
 				const data = await res.json();
 				if (data.ok && data.result) {
 					const doc = data.result.document || {};
+					const fileId = doc.file_id || String(data.result.message_id);
+					const filePath =
+						platform === "telegram" && doc.file_id
+							? await getTelegramFilePath(botToken, doc.file_id)
+							: null;
 					return {
 						success: true,
-						file_id: doc.file_id || String(data.result.message_id),
+						file_id: fileId,
+						file_path: filePath || undefined,
 						message_id: data.result.message_id,
 					};
 				}
@@ -219,7 +243,12 @@ function resolveDownloadUrl(rawInput, secret) {
 	if (buf && secret) {
 		try {
 			const decrypted = decryptAes(buf, secret);
-			const decStr = decrypted.toString("utf-8").trim();
+			let decStr = decrypted.toString("utf-8").trim();
+			// پشتیبانی از فرمت زمان‌دار Anti-Replay: <unix_timestamp>:<url>
+			const timestamped = decStr.match(/^\d{9,13}:([\s\S]+)$/);
+			if (timestamped) {
+				decStr = timestamped[1].trim();
+			}
 			if (/^https?:\/\//i.test(decStr)) {
 				return decStr;
 			}
@@ -235,12 +264,15 @@ function resolveDownloadUrl(rawInput, secret) {
  */
 function isGitRepoUrl(url) {
 	if (!url) return false;
-	
+
 	// رد کردن لینک‌های دانلود (releases/archive/raw و ...)
 	if (/\/(releases|archive|raw|blob|download)\//i.test(url)) return false;
-	
-	// فقط الگوی repo: github.com/owner/repo و اختیاری .git
-	return /^https?:\/\/(www\.)?github\.com\/[^\/\s]+\/[^\/\s]+?(\.git)?\/?$/i.test(url);
+
+	// مخازن شناخته‌شده (GitHub / GitLab / Bitbucket) یا هر آدرس با پسوند .git
+	return (
+		/^https?:\/\/(www\.)?(github\.com|gitlab\.com|bitbucket\.org)\/[^\/\s]+\/[^\/\s]+?(\.git)?\/?$/i.test(url) ||
+		/^https?:\/\/[^\/\s]+\/[^\/\s]+\/[^\/\s]+\.git\/?$/i.test(url)
+	);
 }
 
 /**
@@ -269,17 +301,26 @@ async function runDownloader() {
 	const rawUrl = process.env.DOWNLOAD_URL || process.argv[2];
 	const userChatId = process.env.USER_CHAT_ID || process.argv[3];
 	const progressMsgId = process.env.PROGRESS_MSG_ID || process.argv[4];
-	const botToken = process.env.BALE_BOT_TOKEN;
 	const secret = process.env.AES_SECRET;
+	const platform = String(process.env.PLATFORM || "bale").toLowerCase() === "telegram" ? "telegram" : "bale";
+	const apiBase = platform === "telegram" ? "https://api.telegram.org" : "https://tapi.bale.ai";
+	const botToken = platform === "telegram" ? process.env.BOT_TOKEN : process.env.BALE_BOT_TOKEN;
 
 	if (!rawUrl || !userChatId) {
 		console.error("خطا: آدرس دانلود (DOWNLOAD_URL) یا شناسه کاربر (USER_CHAT_ID) مشخص نشده است.");
 		process.exit(1);
 	}
+	if (!botToken) {
+		console.error(`خطا: توکن ربات برای پلتفرم ${platform} تنظیم نشده است.`);
+		process.exit(1);
+	}
 
 	const downloadUrl = resolveDownloadUrl(rawUrl, secret);
 	const config = loadConfig(secret);
-	const storageChannelId = process.env.BALE_STORAGE_CHANNEL_ID || config.bale_storage_channel_id;
+	const storageChannelId =
+		(platform === "telegram"
+			? process.env.TELEGRAM_STORAGE_CHANNEL_ID || config.telegram_storage_channel_id
+			: process.env.BALE_STORAGE_CHANNEL_ID || config.bale_storage_channel_id);
 	const rawChunkMb = Number(process.env.CHUNK_SIZE_MB || config.chunk_size_mb || 20);
 	// سرور بله سقف آپلود ۵۰ مگابایت دارد، به دلیل هدرها و multipart، سقف ایمن ۴۰ مگابایت است
 	let chunkSizeMb = rawChunkMb;
@@ -291,16 +332,22 @@ async function runDownloader() {
 	const isEncryptionEnabled = config.encryption_enabled !== false && Boolean(secret);
 
 	if (!storageChannelId) {
-		const msg = "❌ Error: Bale storage channel ID (bale_storage_channel_id) is not specified in configuration.";
+		const msg =
+			platform === "telegram"
+				? "❌ Error: Telegram storage channel ID (telegram_storage_channel_id) is not specified in configuration."
+				: "❌ Error: Bale storage channel ID (bale_storage_channel_id) is not specified in configuration.";
 		console.error(msg);
-		await editBaleMessage(botToken, userChatId, progressMsgId, msg);
+		await editPlatformMessage(apiBase, botToken, userChatId, progressMsgId, msg);
 		process.exit(1);
 	}
 
 	console.log(`Starting processing and download: ${downloadUrl}`);
-	console.log(`Target channel: ${storageChannelId} | Chunk size: ${chunkSizeMb}MB | Encryption: ${isEncryptionEnabled}`);
+	console.log(
+		`Platform: ${platform} | Target channel: ${storageChannelId} | Chunk size: ${chunkSizeMb}MB | Encryption: ${isEncryptionEnabled}`
+	);
 
-	await editBaleMessage(
+	await editPlatformMessage(
+		apiBase,
 		botToken,
 		userChatId,
 		progressMsgId,
@@ -327,7 +374,8 @@ async function runDownloader() {
 		cancelled = true;
 		console.warn(`سیگنال ${signal} دریافت شد؛ دانلود کنسل می‌شود.`);
 		cleanupTempFiles();
-		await editBaleMessage(
+		await editPlatformMessage(
+			apiBase,
 			botToken,
 			userChatId,
 			progressMsgId,
@@ -349,7 +397,8 @@ async function runDownloader() {
 		}
 		filename = `${repoName}.zip`;
 
-		await editBaleMessage(
+		await editPlatformMessage(
+			apiBase,
 			botToken,
 			userChatId,
 			progressMsgId,
@@ -376,7 +425,7 @@ async function runDownloader() {
 		} catch (cloneErr) {
 			const errMsg = `❌ Error cloning and archiving repository:\n${cloneErr.message}`;
 			console.error(errMsg);
-			await editBaleMessage(botToken, userChatId, progressMsgId, errMsg);
+			await editPlatformMessage(apiBase, botToken, userChatId, progressMsgId, errMsg);
 			if (tempRepoDir && fs.existsSync(tempRepoDir)) fs.rmSync(tempRepoDir, { recursive: true, force: true });
 			if (tempZipPath && fs.existsSync(tempZipPath)) fs.unlinkSync(tempZipPath);
 			process.exit(1);
@@ -392,7 +441,7 @@ async function runDownloader() {
 		} catch (err) {
 			const msg = `❌ Error downloading file:\n${err.message}`;
 			console.error(msg);
-			await editBaleMessage(botToken, userChatId, progressMsgId, msg);
+			await editPlatformMessage(apiBase, botToken, userChatId, progressMsgId, msg);
 			process.exit(1);
 		}
 
@@ -472,7 +521,14 @@ async function runDownloader() {
 				`⏱ Time: ${formatSeconds(elapsedSec)} | Remaining: ${formatSeconds(etaSec)}\n` +
 				`📦 Chunk: #${partNumber}`;
 
-			await editBaleMessage(botToken, userChatId, progressMsgId, progressText, buildCancelKeyboard());
+			await editPlatformMessage(
+				apiBase,
+				botToken,
+				userChatId,
+				progressMsgId,
+				progressText,
+				buildCancelKeyboard()
+			);
 		}
 
 		// Upload to storage channel when chunk size limit is reached
@@ -485,7 +541,9 @@ async function runDownloader() {
 				botToken,
 				storageChannelId,
 				partBuffer,
-				partFilename
+				partFilename,
+				3,
+				platform
 			);
 
 			if (!uploadResult.success) {
@@ -494,15 +552,16 @@ async function runDownloader() {
 				if (detail.includes("413") || detail.includes("Too Large")) {
 					hint = `\n💡 Hint: Chunk size (${chunkSizeMb}MB) is too large for Bale server. Please reduce chunk size using /chunk 25 or /chunk 30.`;
 				}
-				const errorMsg = `❌ Uploading chunk #${partNumber} to channel failed after 3 retries.\n\n⚠️ Bale server error:\n${detail}${hint}\n\nDownload process cancelled.`;
+				const errorMsg = `❌ Uploading chunk #${partNumber} to channel failed after 3 retries.\n\n⚠️ Bot API server error:\n${detail}${hint}\n\nDownload process cancelled.`;
 				console.error(errorMsg);
-				await editBaleMessage(botToken, userChatId, progressMsgId, errorMsg);
+				await editPlatformMessage(apiBase, botToken, userChatId, progressMsgId, errorMsg);
 				process.exit(1);
 			}
 
 			parts.push({
 				part: partNumber,
 				file_id: uploadResult.file_id,
+				...(uploadResult.file_path ? { file_path: uploadResult.file_path } : {}),
 				size: partBuffer.length,
 			});
 
@@ -531,7 +590,9 @@ async function runDownloader() {
 			botToken,
 			storageChannelId,
 			partBuffer,
-			partFilename
+			partFilename,
+			3,
+			platform
 		);
 
 		if (!uploadResult.success) {
@@ -540,15 +601,16 @@ async function runDownloader() {
 			if (detail.includes("413") || detail.includes("Too Large")) {
 				hint = `\n💡 Hint: Chunk size is too large for Bale server. Please reduce chunk size using /chunk 25.`;
 			}
-			const errorMsg = `❌ Uploading final chunk #${partNumber} to channel failed.\n\n⚠️ Bale server error:\n${detail}${hint}\n\nProcess cancelled.`;
+			const errorMsg = `❌ Uploading final chunk #${partNumber} to channel failed.\n\n⚠️ Bot API server error:\n${detail}${hint}\n\nProcess cancelled.`;
 			console.error(errorMsg);
-			await editBaleMessage(botToken, userChatId, progressMsgId, errorMsg);
+			await editPlatformMessage(apiBase, botToken, userChatId, progressMsgId, errorMsg);
 			process.exit(1);
 		}
 
 		parts.push({
 			part: partNumber,
 			file_id: uploadResult.file_id,
+			...(uploadResult.file_path ? { file_path: uploadResult.file_path } : {}),
 			size: partBuffer.length,
 		});
 	}
@@ -556,7 +618,8 @@ async function runDownloader() {
 	console.log(`Downloaded and uploaded ${parts.length} chunks successfully.`);
 
 	// حذف دکمه کنسل از پیام پیشرفت پس از اتمام موفق
-	await editBaleMessage(
+	await editPlatformMessage(
+		apiBase,
 		botToken,
 		userChatId,
 		progressMsgId,
@@ -565,6 +628,7 @@ async function runDownloader() {
 
 	// Create manifest
 	const manifest = {
+		platform,
 		original_filename: filename,
 		total_size: totalDownloadedBytes,
 		chunk_size_mb: chunkSizeMb,
@@ -601,7 +665,7 @@ async function runDownloader() {
 			manifestFilename
 		);
 
-		await fetch(`https://tapi.bale.ai/bot${botToken}/sendDocument`, {
+		await fetch(getBotApiUrl(apiBase, botToken, "sendDocument"), {
 			method: "POST",
 			body: formData,
 		});

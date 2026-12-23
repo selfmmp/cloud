@@ -81,19 +81,21 @@ async function cancelGitHubWorkflow(env, runId) {
 }
 
 async function sendTelegramMessage(botToken, chatId, text, replyMarkup = null) {
-	if (!botToken || !chatId) return;
+	if (!botToken || !chatId) return null;
 
 	const payload = { chat_id: chatId, text: text };
 	if (replyMarkup) payload.reply_markup = replyMarkup;
 
 	try {
-		await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+		const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify(payload),
 		});
+		return await res.json();
 	} catch (err) {
 		console.error("خطا در ارسال پیام تلگرام:", err);
+		return null;
 	}
 }
 
@@ -139,6 +141,52 @@ function getMainAdminKeyboard() {
 				{ text: "🐙 مدیریت ریپو و گیت‌هاب", callback_data: "menu:github" },
 				{ text: "🚀 اسکرپ دستی کانال‌ها", callback_data: "action:scrape_now" },
 			],
+			[
+				{ text: "📥 راهنمای دانلودر", callback_data: "menu:downloader_help" },
+			],
+		],
+	};
+}
+
+function getSettingsKeyboard() {
+	return {
+		inline_keyboard: [
+			[
+				{ text: "📱 سوییچ تلگرام", callback_data: "cfg:prompt_telegram" },
+				{ text: "💬 سوییچ بله", callback_data: "cfg:prompt_bale" },
+			],
+			[
+				{ text: "⏸️ سوییچ اسکرپر", callback_data: "cfg:prompt_workflow" },
+				{ text: "📦 حجم پارت", callback_data: "cfg:prompt_chunk_size" },
+			],
+			[
+				{ text: "📢 کانال ذخیره‌سازی", callback_data: "cfg:prompt_storage_channel" },
+				{ text: "📡 کانال‌های هدف", callback_data: "cfg:prompt_channels" },
+			],
+			[{ text: "⬅️ بازگشت", callback_data: "menu:main" }],
+		],
+	};
+}
+
+function getWorkersKeyboard() {
+	return {
+		inline_keyboard: [
+			[
+				{ text: "🔄 Deploy Telegram", callback_data: "cf:deploy_telegram" },
+				{ text: "🔄 Deploy Bale", callback_data: "cf:deploy_bale" },
+			],
+			[{ text: "⬅️ بازگشت", callback_data: "menu:main" }],
+		],
+	};
+}
+
+function getGitHubKeyboard() {
+	return {
+		inline_keyboard: [
+			[{ text: "📥 Download Repo", callback_data: "gh:prompt_download_repo" }],
+			[{ text: "📦 Backup Repo", callback_data: "gh:backup_repo" }],
+			[{ text: "➕ Create Repo", callback_data: "gh:prompt_create_repo" }],
+			[{ text: "⬅️ بازگشت", callback_data: "menu:main" }],
 		],
 	};
 }
@@ -172,11 +220,11 @@ export default {
 		// هندل دکمه‌های شیشه‌ای در تلگرام
 		if (update.callback_query) {
 			const cq = update.callback_query;
-			const data = cq.data;
+			const data = cq.data || "";
 			const fromChatId = cq.message?.chat?.id;
 			const messageId = cq.message?.message_id;
 
-			if (adminChatId && String(fromChatId) !== String(adminChatId)) {
+			if (!adminChatId || String(fromChatId) !== String(adminChatId)) {
 				ctx.waitUntil(answerCallbackQuery(BOT_TOKEN, cq.id, "⚠️ شما دسترسی ادمین ندارید."));
 				return new Response("OK", { status: 200 });
 			}
@@ -190,7 +238,7 @@ export default {
 			}
 
 			// هندل دکمه شیشه‌ای کنسل دانلود (dlcancel:<run_id>)
-			if (data && data.startsWith("dlcancel:")) {
+			if (data.startsWith("dlcancel:")) {
 				const runId = data.slice("dlcancel:".length);
 				ctx.waitUntil((async () => {
 					await answerCallbackQuery(BOT_TOKEN, cq.id, "🚫 Cancelling download...");
@@ -211,21 +259,22 @@ export default {
 				return new Response("OK", { status: 200 });
 			}
 
+			if (data === "action:list_channels") {
+				ctx.waitUntil((async () => {
+					await answerCallbackQuery(BOT_TOKEN, cq.id, "⏳ Processing...");
+					await dispatchGitHubWorkflow(env, "manage.yml", {
+						action: "list_channels",
+						admin_chat_id: String(fromChatId),
+						platform: "telegram",
+					});
+				})());
+				return new Response("OK", { status: 200 });
+			}
+
 			if (data === "menu:settings") {
 				ctx.waitUntil((async () => {
 					await answerCallbackQuery(BOT_TOKEN, cq.id);
-					await editTelegramMessage(BOT_TOKEN, fromChatId, messageId, "⚙️ تنظیمات:", {
-						inline_keyboard: [
-							[
-								{ text: "📱 سوییچ ارسال تلگرام", callback_data: "cfg:toggle_tg" },
-								{ text: "💬 سوییچ ارسال بله", callback_data: "cfg:toggle_bale" },
-							],
-							[
-								{ text: "⏸️ سوییچ اسکرپر", callback_data: "cfg:toggle_workflow" },
-							],
-							[{ text: "⬅️ بازگشت", callback_data: "menu:main" }],
-						],
-					});
+					await editTelegramMessage(BOT_TOKEN, fromChatId, messageId, "⚙️ تنظیمات:", getSettingsKeyboard());
 				})());
 				return new Response("OK", { status: 200 });
 			}
@@ -233,15 +282,7 @@ export default {
 			if (data === "menu:workers") {
 				ctx.waitUntil((async () => {
 					await answerCallbackQuery(BOT_TOKEN, cq.id);
-					await editTelegramMessage(BOT_TOKEN, fromChatId, messageId, "☁️ Workers:", {
-						inline_keyboard: [
-							[
-								{ text: "🔄 Deploy Telegram", callback_data: "cf:deploy_telegram" },
-								{ text: "🔄 Deploy Bale", callback_data: "cf:deploy_bale" },
-							],
-							[{ text: "⬅️ Back", callback_data: "menu:main" }],
-						],
-					});
+					await editTelegramMessage(BOT_TOKEN, fromChatId, messageId, "☁️ Workers:", getWorkersKeyboard());
 				})());
 				return new Response("OK", { status: 200 });
 			}
@@ -249,50 +290,61 @@ export default {
 			if (data === "menu:github") {
 				ctx.waitUntil((async () => {
 					await answerCallbackQuery(BOT_TOKEN, cq.id);
-					await editTelegramMessage(BOT_TOKEN, fromChatId, messageId, "🐙 GitHub:", {
-						inline_keyboard: [
-							[{ text: "📥 Download Repo", callback_data: "gh:prompt_download_repo" }],
-							[{ text: "📦 Backup Repo", callback_data: "gh:backup_repo" }],
-							[{ text: "➕ Create Repo", callback_data: "gh:prompt_create_repo" }],
-							[{ text: "⬅️ Back", callback_data: "menu:main" }],
-						],
+					await editTelegramMessage(BOT_TOKEN, fromChatId, messageId, "🐙 GitHub:", getGitHubKeyboard());
+				})());
+				return new Response("OK", { status: 200 });
+			}
+
+			if (data === "menu:downloader_help") {
+				ctx.waitUntil((async () => {
+					await answerCallbackQuery(BOT_TOKEN, cq.id);
+					await editTelegramMessage(
+						BOT_TOKEN,
+						fromChatId,
+						messageId,
+						"📥 Send a direct URL or a GitHub repository link to start a download.",
+						{ inline_keyboard: [[{ text: "⬅️ بازگشت", callback_data: "menu:main" }]] }
+					);
+				})());
+				return new Response("OK", { status: 200 });
+			}
+
+			const configPrompts = {
+				"cfg:prompt_telegram": "📱 Telegram Switch (protected):\nSend: `/telegram <aes:...>`",
+				"cfg:toggle_tg": "📱 Telegram Switch (protected):\nSend: `/telegram <aes:...>`",
+				"cfg:prompt_bale": "💬 Bale Switch (protected):\nSend: `/bale <aes:...>`",
+				"cfg:toggle_bale": "💬 Bale Switch (protected):\nSend: `/bale <aes:...>`",
+				"cfg:prompt_workflow": "⏸️ Scraper Switch (protected):\nSend: `/workflow <aes:...>`",
+				"cfg:toggle_workflow": "⏸️ Scraper Switch (protected):\nSend: `/workflow <aes:...>`",
+				"cfg:prompt_chunk_size": "📦 Chunk Size (protected):\nSend: `/chunk <aes:...>`",
+				"cfg:prompt_storage_channel": "📢 Telegram storage channel (protected):\nSend: `/storage <aes:...>`",
+			};
+
+			if (Object.prototype.hasOwnProperty.call(configPrompts, data)) {
+				ctx.waitUntil((async () => {
+					await answerCallbackQuery(BOT_TOKEN, cq.id, "🔐 Encrypted value required");
+					await editTelegramMessage(BOT_TOKEN, fromChatId, messageId, configPrompts[data], {
+						inline_keyboard: [[{ text: "⬅️ بازگشت", callback_data: "menu:settings" }]],
 					});
 				})());
 				return new Response("OK", { status: 200 });
 			}
 
-			if (data.startsWith("cfg:")) {
+			if (data === "cfg:prompt_channels") {
 				ctx.waitUntil((async () => {
-					if (data === "cfg:toggle_bale" || data === "cfg:toggle_workflow") {
-						const isBale = data === "cfg:toggle_bale";
-						const title = isBale ? "Bale Switch" : "Scraper Switch";
-						const cmd = isBale ? "/bale <aes:...>" : "/workflow <aes:...>";
-						await answerCallbackQuery(BOT_TOKEN, cq.id, "🔐 Encrypted value required");
-						const alertText =
-							`🔐 Protected Switch (${title}):\n\n` +
-							`Requires encrypted command to prevent unauthorized toggle.\n\n` +
-							`📌 Command:\n${cmd}\n\n` +
-							`💡 Example: Encrypt 'false' with your key:\n` +
-							`AES_SECRET="..." npm run encrypt false\n\n` +
-							`Then send:\n` +
-							`${isBale ? "/bale" : "/workflow"} aes:...`;
-						await editTelegramMessage(BOT_TOKEN, fromChatId, messageId, alertText, {
-							inline_keyboard: [[{ text: "⬅️ Back", callback_data: "menu:settings" }]],
-						});
-						return;
-					}
-
-					await answerCallbackQuery(BOT_TOKEN, cq.id, "✅ OK");
-					let key = "";
-					if (data === "cfg:toggle_tg") key = "telegram_enabled";
-
-					await dispatchGitHubWorkflow(env, "manage.yml", {
-						action: "set_config",
-						config_key: key,
-						config_value: "toggle",
-						admin_chat_id: String(fromChatId),
-						platform: "telegram",
-					});
+					await answerCallbackQuery(BOT_TOKEN, cq.id);
+					await editTelegramMessage(
+						BOT_TOKEN,
+						fromChatId,
+						messageId,
+						"📡 Commands:\n`/channels`\n`/add_channel <aes:...>`\n`/del_channel <aes:...>`\n`/set_channels <aes:...>`\n`/scrap <aes:...> [N]`",
+						{
+							inline_keyboard: [
+								[{ text: "📋 List", callback_data: "action:list_channels" }],
+								[{ text: "⬅️ بازگشت", callback_data: "menu:settings" }],
+							],
+						}
+					);
 				})());
 				return new Response("OK", { status: 200 });
 			}
@@ -315,7 +367,7 @@ export default {
 				ctx.waitUntil((async () => {
 					await answerCallbackQuery(BOT_TOKEN, cq.id);
 					await editTelegramMessage(BOT_TOKEN, fromChatId, messageId, "🐙 **Download GitHub repo:**\n\nSend repo URL.\nAlso supports **encrypted (AES)**:\n\n• Plain: `https://github.com/owner/repo`\n• Encrypted: `aes:...` or hex\n• Or command: `/repo https://github.com/owner/repo`\n\nRepo will be cloned, chunked, encrypted and manifest .self sent.", {
-						inline_keyboard: [[{ text: "⬅️ Back", callback_data: "menu:github" }]],
+						inline_keyboard: [[{ text: "⬅️ بازگشت", callback_data: "menu:github" }]],
 					});
 				})());
 				return new Response("OK", { status: 200 });
@@ -337,7 +389,7 @@ export default {
 				ctx.waitUntil((async () => {
 					await answerCallbackQuery(BOT_TOKEN, cq.id);
 					await editTelegramMessage(BOT_TOKEN, fromChatId, messageId, "➕ **Create new GitHub repo:**\n\nSend repo name in chat.\nExample: `my-worker-bot` or `/newrepo my-worker-bot`", {
-						inline_keyboard: [[{ text: "⬅️ Back", callback_data: "menu:github" }]],
+						inline_keyboard: [[{ text: "⬅️ بازگشت", callback_data: "menu:github" }]],
 					});
 				})());
 				return new Response("OK", { status: 200 });
@@ -348,7 +400,7 @@ export default {
 		if (message && message.text) {
 			const chatId = message.chat.id;
 
-			if (adminChatId && String(chatId) !== String(adminChatId)) {
+			if (!adminChatId || String(chatId) !== String(adminChatId)) {
 				return new Response("OK", { status: 200 });
 			}
 
@@ -376,6 +428,73 @@ export default {
 			}
 
 			const text = message.text.trim();
+			const replyText = message.reply_to_message?.text || "";
+
+			// تنظیم حجم پارت (/chunk <aes:...>) — فقط مقدار رمزشده زمان‌دار
+			const chunkCmd = text.match(/^\/(?:set_)?chunk\s+(\S+)$/i);
+			if (chunkCmd) {
+				const val = chunkCmd[1].trim();
+				const isEncrypted = val.startsWith("aes:") || (/^[0-9a-fA-F]{32,}$/.test(val) && val.length % 2 === 0);
+				ctx.waitUntil((async () => {
+					if (!isEncrypted) {
+						await sendTelegramMessage(BOT_TOKEN, chatId, "🔴 Error: Encrypted value required");
+						return;
+					}
+					await sendTelegramMessage(BOT_TOKEN, chatId, "⏳ Processing...");
+					await dispatchGitHubWorkflow(env, "manage.yml", {
+						action: "set_config",
+						config_key: "chunk_size_mb",
+						config_value: val,
+						admin_chat_id: String(chatId),
+						platform: "telegram",
+					});
+				})());
+				return new Response("OK", { status: 200 });
+			}
+
+			// تنظیم کانال ذخیره‌سازی تلگرام (/storage <aes:...>)
+			const storageCmd = text.match(/^\/(?:set_)?storage\s+(\S+)$/i);
+			if (storageCmd) {
+				const channelId = storageCmd[1].trim();
+				const isEncrypted = channelId.startsWith("aes:") || (/^[0-9a-fA-F]{32,}$/.test(channelId) && channelId.length % 2 === 0);
+				ctx.waitUntil((async () => {
+					if (!isEncrypted) {
+						await sendTelegramMessage(BOT_TOKEN, chatId, "🔴 Error: Encrypted value required");
+						return;
+					}
+					await sendTelegramMessage(BOT_TOKEN, chatId, "⏳ Processing...");
+					await dispatchGitHubWorkflow(env, "manage.yml", {
+						action: "set_config",
+						config_key: "telegram_storage_channel_id",
+						config_value: channelId,
+						admin_chat_id: String(chatId),
+						platform: "telegram",
+					});
+				})());
+				return new Response("OK", { status: 200 });
+			}
+
+			// سوییچ محافظت‌شده تلگرام (/telegram <aes:...>)
+			const telegramCmd = text.match(/^\/(?:telegram|set_telegram)(?:\s+([^\s]+))?$/i);
+			if (telegramCmd) {
+				const val = telegramCmd[1]?.trim();
+				const isEncrypted = val && (val.startsWith("aes:") || (/^[0-9a-fA-F]{32,}$/.test(val) && val.length % 2 === 0));
+				ctx.waitUntil((async () => {
+					if (!isEncrypted) {
+						await sendTelegramMessage(BOT_TOKEN, chatId, "🔴 Error: Encrypted value required");
+						return;
+					}
+					await sendTelegramMessage(BOT_TOKEN, chatId, "⏳ Processing...");
+					await dispatchGitHubWorkflow(env, "manage.yml", {
+						action: "set_config",
+						config_key: "telegram_enabled",
+						config_value: val,
+						admin_chat_id: String(chatId),
+						platform: "telegram",
+					});
+				})());
+				return new Response("OK", { status: 200 });
+			}
 
 			// سوییچ محافظت‌شده بله (/bale <aes:...>)
 			const baleCmd = text.match(/^\/(?:bale|set_bale)(?:\s+([^\s]+))?$/i);
@@ -532,7 +651,7 @@ export default {
 			}
 
 			// Download repo command (/repo <url_or_aes>)
-			const repoCmd = text.match(/^\/(?:repo|clone|download)\s+([^\s]+)$/i);
+			const repoCmd = text.match(/^\/(?:repo|clone|download|dl)\s+([^\s]+)$/i);
 			const isDirectUrl = /^https?:\/\/[^\s]+$/i.test(text);
 			const isEncryptedPayload = /^aes:[0-9a-fA-F]+$/i.test(text) || (/^[0-9a-fA-F]{32,}$/i.test(text) && text.length % 2 === 0);
 
@@ -552,15 +671,18 @@ export default {
 						url: targetPayload,
 						user_chat_id: String(chatId),
 						progress_msg_id: String(msgId || 0),
+						platform: "telegram",
 					});
 				})());
 				return new Response("OK", { status: 200 });
 			}
 
-			// Create repo command (/newrepo <name>)
+			// Create repo command (/newrepo <name>) or reply to create-repo prompt
 			const newRepoCmd = text.match(/^\/(?:new_?repo|create_?repo)\s+([a-zA-Z0-9_\-\.]+)$/i);
-			if (newRepoCmd) {
-				const repoName = newRepoCmd[1];
+			const isReplyToRepoCreate =
+				replyText.includes("Create new GitHub repo") && /^[a-zA-Z0-9_\-\.]+$/.test(text);
+			if (newRepoCmd || isReplyToRepoCreate) {
+				const repoName = newRepoCmd ? newRepoCmd[1] : text;
 				ctx.waitUntil((async () => {
 					await sendTelegramMessage(BOT_TOKEN, chatId, "⏳ Processing...");
 					await dispatchGitHubWorkflow(env, "manage.yml", {

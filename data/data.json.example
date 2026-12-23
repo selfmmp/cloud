@@ -5,6 +5,6 @@
   "encryption_enabled": true,
   "chunk_size_mb": 20,
   "bale_storage_channel_id": "",
-  "target_channels": ["durov"],
-  "last_ids": {}
+  "telegram_storage_channel_id": "",
+  "target_channels": ["durov"]
 }

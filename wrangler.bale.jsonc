@@ -4,17 +4,15 @@
   "main": "src/bale.js",
   "compatibility_date": "2024-01-01",
 
-  // متغیرهای عمومی ورکر بله
+  // Public (non-secret) Worker variables
   "vars": {
     "GITHUB_OWNER": "selfmmp",
     "GITHUB_REPO": "cloud",
-    "GITHUB_WORKFLOW": "scrape.yml",
-    "GITHUB_BRANCH": "main",
-    "START_REPLY_TEXT": "سلام! بازوی بله فعال است. هر زمان پیام جدیدی در کانال‌ها منتشر شود برای شما ارسال خواهد شد."
+    "GITHUB_BRANCH": "main"
   },
 
   "triggers": {
-    // اجرای اکشن گیت‌هاب دقیقاً یک‌بار در هر ۳۰ دقیقه
+    // Trigger the scrape workflow once every 30 minutes
     "crons": ["*/30 * * * *"]
   }
 }

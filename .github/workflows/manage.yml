@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "Management action (set_config, deploy_worker, repo_backup, create_repo)"
+        description: "Management action (set_config, list_channels, deploy_worker, repo_backup, create_repo, scrape_channel)"
         required: true
         type: string
       config_key:
@@ -79,7 +79,7 @@ jobs:
           AES_SECRET: ${{ secrets.AES_SECRET }}
           BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN || github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |

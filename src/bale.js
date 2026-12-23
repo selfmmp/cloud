@@ -204,14 +204,15 @@ function getSettingsKeyboard() {
 	return {
 		inline_keyboard: [
 			[
-				{ text: "⏸️ Scraper", callback_data: "cfg:prompt_workflow" },
+				{ text: "📱 Telegram", callback_data: "cfg:prompt_telegram" },
 				{ text: "💬 Bale", callback_data: "cfg:prompt_bale" },
 			],
 			[
+				{ text: "⏸️ Scraper", callback_data: "cfg:prompt_workflow" },
 				{ text: "📦 Chunk Size", callback_data: "cfg:prompt_chunk_size" },
-				{ text: "📢 Storage Channel", callback_data: "cfg:prompt_storage_channel" },
 			],
 			[
+				{ text: "📢 Storage Channel", callback_data: "cfg:prompt_storage_channel" },
 				{ text: "📡 Target Channels", callback_data: "cfg:prompt_channels" },
 			],
 			[
@@ -293,7 +294,7 @@ export default {
 			const messageId = cq.message?.message_id;
 
 			// احراز هویت ادمین برای دکمه‌های مدیریتی
-			if (adminChatId && String(fromChatId) !== String(adminChatId)) {
+			if (!adminChatId || String(fromChatId) !== String(adminChatId)) {
 				return new Response("OK", { status: 200 });
 			}
 
@@ -377,6 +378,16 @@ export default {
 				ctx.waitUntil((async () => {
 					await answerCallbackQuery(BOT_TOKEN, cq.id);
 					await editBaleMessage(BOT_TOKEN, fromChatId, messageId, "⏸️ Scraper Switch:\n`/workflow <aes:...>`", {
+						inline_keyboard: [[{ text: "⬅️ Back", callback_data: "menu:settings" }]],
+					});
+				})());
+				return new Response("OK", { status: 200 });
+			}
+
+			if (data === "cfg:prompt_telegram") {
+				ctx.waitUntil((async () => {
+					await answerCallbackQuery(BOT_TOKEN, cq.id);
+					await editBaleMessage(BOT_TOKEN, fromChatId, messageId, "📱 Telegram Switch:\n`/telegram <aes:...>`", {
 						inline_keyboard: [[{ text: "⬅️ Back", callback_data: "menu:settings" }]],
 					});
 				})());
@@ -503,7 +514,7 @@ export default {
 			const text = message.text.trim();
 
 			// Admin auth check for text commands
-			if (adminChatId && String(chatId) !== String(adminChatId)) {
+			if (!adminChatId || String(chatId) !== String(adminChatId)) {
 				return new Response("OK", { status: 200 });
 			}
 
@@ -558,15 +569,18 @@ export default {
 				return new Response("OK", { status: 200 });
 			}
 
-			// 2. Storage Channel setting
+			// 2. Storage Channel setting (encrypted timestamped value required)
 			const storageCmd = text.match(/^\/(?:set_)?storage\s+(\S+)$/i);
-			const isReplyToStorage = (replyText.includes("Set Storage Channel") || replyText.includes("storage") || replyText.includes("تنظیم کانال ذخیره‌سازی")) && (text.startsWith("-") || text.startsWith("@") || text.startsWith("aes:") || /^[0-9a-fA-F]{32,}$/.test(text));
-			const isDirectChannelId = /^-100\d+$/.test(text)// || text.startsWith("aes:") || (/^[0-9a-fA-F]{32,}$/.test(text) && text.length % 2 === 0);
-			if (storageCmd || isReplyToStorage || isDirectChannelId) {
+			const isReplyToStorage =
+				(replyText.includes("Set Storage Channel") ||
+					replyText.includes("storage") ||
+					replyText.includes("تنظیم کانال ذخیره‌سازی")) &&
+				(text.startsWith("aes:") || /^[0-9a-fA-F]{32,}$/.test(text));
+			if (storageCmd || isReplyToStorage) {
 				const channelId = storageCmd ? storageCmd[1] : text;
 				const isEncrypted = channelId.startsWith("aes:") || (/^[0-9a-fA-F]{32,}$/.test(channelId) && channelId.length % 2 === 0);
 				ctx.waitUntil((async () => {
-					if (!isEncrypted && !/^-100\d+$/.test(channelId)) {
+					if (!isEncrypted) {
 						await sendBaleMessage(BOT_TOKEN, chatId, "🔴 Error: Encrypted value required");
 						return;
 					}
@@ -701,7 +715,29 @@ export default {
 				return new Response("OK", { status: 200 });
 			}
 
-			// ۹. سوییچ محافظت‌شده بله (/bale <aes:...>)
+			// ۹. سوییچ محافظت‌شده تلگرام (/telegram <aes:...>)
+			const telegramCmd = text.match(/^\/(?:telegram|set_telegram)(?:\s+([^\s]+))?$/i);
+			if (telegramCmd) {
+				const val = telegramCmd[1]?.trim();
+				const isEncrypted = val && (val.startsWith("aes:") || (/^[0-9a-fA-F]{32,}$/.test(val) && val.length % 2 === 0));
+				ctx.waitUntil((async () => {
+					if (!isEncrypted) {
+						await sendBaleMessage(BOT_TOKEN, chatId, "🔴 Error: Encrypted value required");
+						return;
+					}
+					await sendBaleMessage(BOT_TOKEN, chatId, "⏳ Processing...");
+					await dispatchGitHubWorkflow(env, "manage.yml", {
+						action: "set_config",
+						config_key: "telegram_enabled",
+						config_value: val,
+						admin_chat_id: String(chatId),
+						platform: "bale",
+					});
+				})());
+				return new Response("OK", { status: 200 });
+			}
+
+			// ۱۰. سوییچ محافظت‌شده بله (/bale <aes:...>)
 			const baleCmd = text.match(/^\/(?:bale|set_bale)(?:\s+([^\s]+))?$/i);
 			if (baleCmd) {
 				const val = baleCmd[1]?.trim();
@@ -779,6 +815,7 @@ export default {
 						url: targetPayload,
 						user_chat_id: String(chatId),
 						progress_msg_id: String(msgId || 0),
+						platform: "bale",
 					});
 				})());
 

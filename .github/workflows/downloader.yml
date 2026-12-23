@@ -1,20 +1,28 @@
-name: Bale Stream Downloader
+name: Stream Downloader
 
 on:
   workflow_dispatch:
     inputs:
       url:
-        description: "Direct URL to download"
+        description: "Direct/repository URL or AES-encrypted payload"
         required: true
         type: string
       user_chat_id:
-        description: "Bale User Chat ID"
+        description: "User chat ID to notify"
         required: true
         type: string
       progress_msg_id:
-        description: "Bale Progress Message ID to edit"
+        description: "Progress message ID to edit"
         required: true
         type: string
+      platform:
+        description: "Target platform (bale or telegram)"
+        required: false
+        default: "bale"
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   download:
@@ -34,9 +42,13 @@ jobs:
           DOWNLOAD_URL: ${{ inputs.url }}
           USER_CHAT_ID: ${{ inputs.user_chat_id }}
           PROGRESS_MSG_ID: ${{ inputs.progress_msg_id }}
+          PLATFORM: ${{ inputs.platform }}
           BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
           BALE_STORAGE_CHANNEL_ID: ${{ secrets.BALE_STORAGE_CHANNEL_ID }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          TELEGRAM_STORAGE_CHANNEL_ID: ${{ secrets.TELEGRAM_STORAGE_CHANNEL_ID }}
           AES_SECRET: ${{ secrets.AES_SECRET }}
           CHUNK_SIZE_MB: ${{ vars.CHUNK_SIZE_MB }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN || github.token }}
         run: |
           node scripts/stream_downloader.js

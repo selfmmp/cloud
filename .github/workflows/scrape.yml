@@ -1,18 +1,17 @@
 name: Telegram Channel Scraper
 
 on:
-  # قابلیت اجرا از طریق API کلادفلیر (و اجرای دستی از تب Actions در گیت‌هاب)
+  # Can be triggered through the Cloudflare Worker or manually from GitHub Actions.
   workflow_dispatch:
 
-  # تریگر زمان‌بندی داخلی گیت‌هاب غیرفعال شده است تا فقط ورکر بله یک‌بار در هر ۳۰ دقیقه اکشن را صدا بزند
+  # Internal GitHub schedule is disabled; the Bale Worker triggers this workflow every 30 minutes.
   # schedule:
   #   - cron: '*/30 * * * *'
 
-# اجازه کامیت و ذخیره آخرین آیدی در data/last_ids.json
 permissions:
-  contents: write
+  contents: read
 
-# جلوگیری از اجرای همزمان دو جاب اسکرپینگ
+# Prevent two scraper jobs from running concurrently.
 concurrency:
   group: scraper-job
   cancel-in-progress: false
@@ -43,14 +42,3 @@ jobs:
           CLOUDFLARE_KV_NAMESPACE_ID: ${{ secrets.CLOUDFLARE_KV_NAMESPACE_ID }}
         run: |
           node scripts/scrape.js
-
-      - name: Commit and push updated message IDs
-        run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/
-          if ! git diff --staged --quiet; then
-            git commit -m "chore: update last message IDs [skip ci]"
-            git pull --rebase origin main
-            git push
-          fi

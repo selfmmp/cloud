@@ -23,7 +23,11 @@ function readData(secret) {
 			workflow_enabled: true,
 			telegram_enabled: true,
 			bale_enabled: true,
-			last_ids: {},
+			encryption_enabled: true,
+			chunk_size_mb: 20,
+			bale_storage_channel_id: "",
+			telegram_storage_channel_id: "",
+			target_channels: [],
 		};
 	}
 
@@ -35,7 +39,11 @@ function readData(secret) {
 			workflow_enabled: true,
 			telegram_enabled: true,
 			bale_enabled: true,
-			last_ids: {},
+			encryption_enabled: true,
+			chunk_size_mb: 20,
+			bale_storage_channel_id: "",
+			telegram_storage_channel_id: "",
+			target_channels: [],
 		};
 	}
 
@@ -230,10 +238,12 @@ function main() {
 
 		// اگر فایل قبلاً رمزشده بوده، رمزشده نگه می‌داریم؛ وگرنه متنی ذخیره می‌کنیم
 		let isCurrentlyEncrypted = false;
-		try {
-			JSON.parse(fs.readFileSync(DATA_FILE, "utf-8"));
-		} catch {
-			isCurrentlyEncrypted = true;
+		if (fs.existsSync(DATA_FILE)) {
+			try {
+				JSON.parse(fs.readFileSync(DATA_FILE, "utf-8"));
+			} catch {
+				isCurrentlyEncrypted = true;
+			}
 		}
 
 		writeData(data, secret, isCurrentlyEncrypted);
