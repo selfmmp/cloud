@@ -4,12 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "deploy": "wrangler deploy",
-    "dev": "wrangler dev",
-    "deploy:telegram": "wrangler deploy --config wrangler.jsonc",
-    "dev:telegram": "wrangler dev --config wrangler.jsonc",
-    "deploy:bale": "wrangler deploy --config wrangler.bale.jsonc",
-    "dev:bale": "wrangler dev --config wrangler.bale.jsonc",
+    "deploy": "wrangler deploy --config wrangler.jsonc",
+    "dev": "wrangler dev --config wrangler.jsonc",
     "data:show": "node scripts/manage_data.js show",
     "data:encrypt": "node scripts/manage_data.js encrypt",
     "data:decrypt": "node scripts/manage_data.js decrypt",
@@ -23,8 +19,8 @@
     "pull": "rm -f .git/index.lock 2>/dev/null; git checkout origin/main -- data/data.json 2>/dev/null; git pull --rebase -X theirs origin main",
     "sync": "rm -f .git/index.lock 2>/dev/null; git pull --rebase origin main",
     "push": "rm -f .git/index.lock 2>/dev/null; git pull --rebase origin main && git push origin main",
-    "ship": "rm -f .git/index.lock 2>/dev/null; git pull --rebase origin main && git push origin main && npm run deploy:bale && npm run deploy:telegram",
-    "start": "wrangler dev",
+    "ship": "rm -f .git/index.lock 2>/dev/null; git pull --rebase origin main && git push origin main && npm run deploy",
+    "start": "wrangler dev --config wrangler.jsonc",
     "test": "node --test test/scraper.test.mjs"
   },
   "devDependencies": {

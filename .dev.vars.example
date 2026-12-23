@@ -3,27 +3,30 @@
 # `npx wrangler secret put <NAME> --config <wrangler config>` and configure
 # GitHub Actions secrets/variables in the repository settings.
 #
-# Public Worker variables are defined in `wrangler.jsonc` / `wrangler.bale.jsonc`:
+# Public Worker variables are defined in `wrangler.jsonc`:
 #   GITHUB_OWNER="selfmmp"
 #   GITHUB_REPO="cloud"
 #   GITHUB_BRANCH="main"
 # Keep those public values aligned with the repository that hosts the Actions
 # workflows. Never put token values in tracked files.
 
-# --- Telegram Worker (src/index.js) ---
+# --- Unified Worker (src/worker.js) ---
+# Both webhooks point to the same Worker URL with a query parameter:
+#   Telegram: https://<worker-url>/?platform=telegram
+#   Bale:     https://<worker-url>/?platform=bale
+#
 # Telegram bot token from @BotFather.
 BOT_TOKEN="123456789:ABCDefGhIJKlmNoPQRsTUVwxyZ"
-# Telegram chat ID allowed to use the bot (also receives manager output).
-ADMIN_CHAT_ID="123456789"
-# GitHub token with workflow dispatch access (Actions: write / repo scope).
-GITHUB_TOKEN="ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-
-# --- Bale Worker (src/bale.js) ---
-# Bale bot token from Bale BotFather. Falls back to BOT_TOKEN only if unset.
+# Bale bot token from Bale BotFather (falls back to BOT_TOKEN only if unset).
 BALE_BOT_TOKEN="123456789:ABCDefGhIJKlmNoPQRsTUVwxyZ"
-# ADMIN_CHAT_ID above is also used by the Bale worker for Bale chat IDs.
-# Note: if both Workers share one .dev.vars file, use separate local env files
-# or adjust ADMIN_CHAT_ID for the platform you are testing locally.
+# Admin chat IDs allowed to operate the bot and receive manager output.
+# Both platforms must use their own chat ID because Telegram and Bale IDs differ.
+ADMIN_CHAT_ID_TELEGRAM="123456789"
+ADMIN_CHAT_ID_BALE="123456789"
+# Optional fallback used when the platform-specific ID above is not set:
+# ADMIN_CHAT_ID="123456789"
+# GitHub token with workflow dispatch/cancel access (Actions: write / repo scope).
+GITHUB_TOKEN="ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 
 # --- Scraper (scripts/scrape.js) ---
 # Destination chats for scraped messages. Set the pairs you use:
@@ -56,7 +59,7 @@ CLOUDFLARE_KV_NAMESPACE_ID="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 # --- Workflow / manager-only variables ---
 # These are supplied by the Workers through GitHub `workflow_dispatch` inputs;
 # they are not needed in `.dev.vars` unless you run the scripts manually:
-#   ACTION, CONFIG_KEY, CONFIG_VALUE, WORKER_TYPE, WORKER_PAYLOAD,
+#   ACTION, CONFIG_KEY, CONFIG_VALUE, WORKER_PAYLOAD,
 #   NEW_REPO_NAME, CHANNEL_NAME, MESSAGE_LIMIT, ADMIN_CHAT_ID
 # Downloader workflow inputs / automatic GitHub values:
 #   DOWNLOAD_URL, USER_CHAT_ID, PROGRESS_MSG_ID, GITHUB_RUN_ID

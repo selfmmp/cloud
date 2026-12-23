@@ -1,48 +1,50 @@
 # COMMANDS.md — Complete Command, Callback, Workflow, and CLI Reference
 
-This file documents the actual behavior of the source code in `src/index.js`, `src/bale.js`, `scripts/*.js`, `.github/workflows/*.yml`, `package.json`, and the separate CLI repository (`/mnt/Archive/Apps/0-LINUX/cloudflare-bot-cli`, symlinked as `cli/`).
+This file documents the actual behavior of the source code in `src/worker.js`, `scripts/*.js`, `.github/workflows/*.yml`, `package.json`, and the separate CLI repository (`/mnt/Archive/Apps/0-LINUX/cloudflare-bot-cli`, symlinked as `cli/`).
 
-**Keep this file in sync whenever commands, aliases, callbacks, reply flows, workflows, npm scripts, CLI menus, or security behavior change.** See `AGENTS.md` for env/secret details and mandatory sync rules.
+**Keep this file in sync whenever commands, aliases, callbacks, reply flows, webhook endpoints/query parameters, workflows, npm scripts, CLI menus, or security behavior change.** See `AGENTS.md` for env/secret details and mandatory sync rules.
 
 ## Common Behavior
 
-- Two Workers respond to updates:
-  - Telegram: `src/index.js`, configured by `wrangler.jsonc` (no cron trigger).
-  - Bale: `src/bale.js`, configured by `wrangler.bale.jsonc` (cron `*/30 * * * *` dispatches `scrape.yml`).
-- **Admin-only:** `ADMIN_CHAT_ID` must be set and match the sender/callback chat ID. Mismatched or unauthorized requests are dropped silently (Telegram callback queries receive an authorization error answer). Unauthorized messages return HTTP `200 OK` without side effects.
+- **One unified Worker** (`src/worker.js`, `wrangler.jsonc`) handles both Telegram and Bale. The platform is selected from the required query parameter on POST webhook requests:
+  - `?platform=telegram` -> uses `BOT_TOKEN`, Telegram admin chat ID, and `https://api.telegram.org`.
+  - `?platform=bale` -> uses `BALE_BOT_TOKEN || BOT_TOKEN`, Bale admin chat ID, and `https://tapi.bale.ai`.
+  - Missing or invalid `platform` on a POST returns HTTP `400` with a usage message.
+- The single Worker owns the cron trigger `*/30 * * * *` which dispatches `scrape.yml`.
+- **Admin-only:** The platform's admin chat ID (`ADMIN_CHAT_ID_TELEGRAM` or `ADMIN_CHAT_ID_BALE`, with fallback `ADMIN_CHAT_ID`) must be set and match the sender/callback chat ID. Mismatched or unauthorized requests are dropped silently (Telegram callback queries receive an authorization error answer); unauthorized messages return HTTP `200 OK` without side effects.
 - All commands/aliases are case-insensitive where regex `/i` is used; exact-match commands (`/start`, `/check`, etc.) are compared as trimmed text.
-- Bale Worker token is `BALE_BOT_TOKEN || BOT_TOKEN`; Telegram Worker uses `BOT_TOKEN`.
-- Both Workers expose HTTP endpoints:
-  - `GET /` (or any non-POST request to another path): status string.
-  - `GET`/`POST /trigger` and `/scrape`: dispatches `scrape.yml`, responds JSON `{ success, ... }` with HTTP 200 on success or 500 on failure.
-  - `POST` webhook path (any path not caught above): parses Bot API update JSON.
+- Menu button labels and captions are localized (Persian for Telegram, English for Bale), but callback data and behavior are identical for both platforms.
+- HTTP endpoints:
+  - `GET /` (or any non-POST request to another path): returns the Worker status string.
+  - `GET`/`POST /trigger` and `/scrape`: dispatches `scrape.yml`, responds JSON `{ success, ... }` with HTTP 200 on success or 500 on failure. No `platform` query parameter is required for these trigger endpoints.
+  - `POST` any other path with `?platform=telegram|bale`: parses the Bot API update JSON and handles messages/callback queries. Invalid JSON -> `400 Bad Request`; missing/invalid `platform` -> `400 Bad Request`.
 
-## Bot Text Commands (Both Telegram and Bale)
+## Bot Text Commands (Both Platforms)
 
-The following commands are implemented in both `src/index.js` and `src/bale.js` unless noted. "Encrypted" means the Worker requires a value starting with `aes:` or raw even-length hex of at least 32 characters; protected config commands are then decrypted and timestamp-validated by `scripts/worker_manager.js` (max drift 300 seconds).
+The following commands are implemented once in `src/worker.js` and work identically for both Telegram and Bale. "Encrypted" means the Worker requires a value starting with `aes:` or raw even-length hex of at least 32 characters; protected config commands are then decrypted and timestamp-validated by `scripts/worker_manager.js` (max drift 300 seconds).
 
 | Command(s) / aliases | Arguments | Action / Workflow | Notes |
 | --- | --- | --- | --- |
 | `/start`, `/menu`, `/admin` | none | Sends main admin inline menu (`menu:*` buttons). | Exact text match. |
 | `/check`, `/scrape` | none | Dispatches `scrape.yml`; replies `✅ OK` or `🔴 Error`. | Exact text match. `/scrape <arg>` is handled as the channel scrape command below. |
 | `/chunk <value>`, `/set_chunk <value>` | Encrypted integer `1-100` | `manage.yml` `action=set_config`, `config_key=chunk_size_mb` | Protected value must decrypt to `<timestamp>:<1-100>` and be fresh (`<=300s`). |
-| `/storage <value>`, `/set_storage <value>` | Encrypted storage channel ID | `set_config` `config_key=telegram_storage_channel_id` (Telegram Worker) or `bale_storage_channel_id` (Bale Worker). | Non-empty value required after decryption. |
+| `/storage <value>`, `/set_storage <value>` | Encrypted storage channel ID | `set_config` `config_key=telegram_storage_channel_id` when received via `?platform=telegram`, or `bale_storage_channel_id` when received via `?platform=bale`. | Non-empty value required after decryption. |
 | `/telegram [value]`, `/set_telegram [value]` | Encrypted boolean/toggle | `set_config` `config_key=telegram_enabled` | Missing/invalid/plaintext value replies `🔴 Error: Encrypted value required`. Boolean accepts true/false synonyms or `toggle`. |
-| `/bale [value]`, `/set_bale [value]` | Encrypted boolean/toggle | `set_config` `config_key=bale_enabled` | Same validation as `/telegram`; applies to both Workers. |
+| `/bale [value]`, `/set_bale [value]` | Encrypted boolean/toggle | `set_config` `config_key=bale_enabled` | Same validation as `/telegram`. |
 | `/workflow [value]`, `/scraper [value]`, `/set_workflow [value]` | Encrypted boolean/toggle | `set_config` `config_key=workflow_enabled` | Same validation; disables scraper when false. |
 | `/scrap <channel> [limit]`, `/scrape <channel> [limit]` | Encrypted channel name (or `@name` inside ciphertext), optional numeric limit (default `50`) | `manage.yml` `action=scrape_channel` | Worker requires encrypted channel token; manager strips leading `@`, decrypts, checks timestamp if present, scrapes latest `limit` messages, sends encrypted document. |
-| `/channels`, `/list_channels` | none | `manage.yml` `action=list_channels` | Manager sends encrypted channel list to admin chat. |
+| `/channels`, `/list_channels` | none | `manage.yml` `action=list_channels` | Manager sends encrypted channel list to the admin chat on the originating platform. |
 | `/add_channel <name>`, `/addchannel <name>`, `/channel add <name>` | Encrypted channel username | `set_config` `config_key=add_channel` | Adds channel to `target_channels` if not already present; strips `@`. |
 | `/del_channel <name>`, `/delchannel <name>`, `/remove_channel <name>`, `/removechannel <name>`, `/channel del <name>` | Encrypted channel username | `set_config` `config_key=remove_channel` | Removes channel from `target_channels`. |
 | `/set_channels <value>`, `/setchannels <value>` | Encrypted list (JSON array or comma/whitespace-separated names) | `set_config` `config_key=set_channels` | Replaces `target_channels`; strips `@`. No-op/falls through if no argument is provided. |
-| `/repo <payload>`, `/clone <payload>`, `/download <payload>`, `/dl <payload>` | Direct URL, repository URL, or encrypted payload | Sends progress message and dispatches `downloader.yml` with `platform=bale` or `platform=telegram` | Encrypted payload can be `aes:<hex>` or raw hex; `scripts/stream_downloader.js` resolves it to URL. |
-| `/newrepo <name>`, `/new_repo <name>`, `/createrepo <name>`, `/create_repo <name>` | GitHub repo name `[a-zA-Z0-9_.-]+` (not encrypted) | Sends processing message and dispatches `manage.yml` `action=create_repo` | Also triggerable by replying with a name to the create-repo prompt (both Workers). |
+| `/repo <payload>`, `/clone <payload>`, `/download <payload>`, `/dl <payload>` | Direct URL, repository URL, or encrypted payload | Sends progress message and dispatches `downloader.yml` with `platform=telegram` or `platform=bale` matching the webhook query parameter. | Encrypted payload can be `aes:<hex>` or raw hex; `scripts/stream_downloader.js` resolves it to URL. |
+| `/newrepo <name>`, `/new_repo <name>`, `/createrepo <name>`, `/create_repo <name>` | GitHub repo name `[a-zA-Z0-9_.-]+` (not encrypted) | Sends processing message and dispatches `manage.yml` `action=create_repo` | Also triggerable by replying with a name to the create-repo prompt. |
 
 ### Message Auto-Detection (No Command Needed)
 
-Both Workers detect incoming admin text messages in these cases:
+The Worker detects incoming admin text messages in these cases (for both platforms; the originating platform determines `platform` and admin chat ID):
 
-1. **Direct URL:** entire trimmed message matches `^https?://\S+$i` -> sends starting-download message, dispatches `downloader.yml` with that URL and `platform=bale|telegram`.
+1. **Direct URL:** entire trimmed message matches `^https?://\S+$i` -> sends starting-download message, dispatches `downloader.yml` with that URL and the current platform.
 2. **Encrypted payload:** entire trimmed message is `aes:<hex>` or raw hex (`^[0-9a-fA-F]{32,}$` with even length) -> sends starting-download message, dispatches `downloader.yml` with encrypted payload.
    - `scripts/stream_downloader.js` `resolveDownloadUrl` accepts:
      - plain `http://`/`https://` URL;
@@ -50,37 +52,38 @@ Both Workers detect incoming admin text messages in these cases:
      - decrypts plaintext and, if formatted as `<unix_timestamp>:<url>` (9-13 digit timestamp prefix), strips the prefix before using the URL;
      - if plaintext does not start with `http(s)://`, returns the original input.
    - The downloader recognizes repository URLs with `isGitRepoUrl` (GitHub/GitLab/Bitbucket `https?://host/owner/repo(.git)(/)`, or any `https?://host/owner/repo.git` URL). Paths containing `/releases/`, `/archive/`, `/raw/`, `/blob/`, or `/download/` are excluded from repo mode and treated as direct downloads.
-3. **Reply flows:**
-   - **Both Workers:** reply to a message containing `"Create new GitHub repo"` with a valid repo name -> `manage.yml` `action=create_repo`.
-   - **Bale only:** reply to a message containing `"Set Chunk Size"`, `"chunk"`, or `"تنظیم حجم هر پارت"` with a single encrypted token -> `set_config chunk_size_mb`.
-   - **Bale only:** reply to a message containing `"Set Storage Channel"`, `"storage"`, or `"تنظیم کانال ذخیره‌سازی"` with an encrypted value -> `set_config bale_storage_channel_id`.
-   - **Bale only:** reply to a message containing `"Download GitHub repo"` -> dispatches `downloader.yml` using the reply text as `url` (plain URL or encrypted payload).
+3. **Reply flows (available on both platforms):**
+   - Reply to a message containing `"Create new GitHub repo"` with a valid repo name -> `manage.yml` `action=create_repo`.
+   - Reply to a message containing `"Set Chunk Size"`, `"chunk"` (case-insensitive), or `"تنظیم حجم هر پارت"` with a single encrypted token -> `set_config chunk_size_mb`.
+   - Reply to a message containing `"Set Storage Channel"`, `"storage"` (case-insensitive), or `"تنظیم کانال ذخیره‌سازی"` with an encrypted value -> `set_config telegram_storage_channel_id` or `bale_storage_channel_id` depending on the webhook `platform`.
+   - Reply to a message containing `"Download GitHub repo"` -> dispatches `downloader.yml` using the reply text as `url` (plain URL or encrypted payload).
 
 ## Inline Keyboard Callback Data
 
-Both Workers handle the following callback data (admin chat check applies). Bale/Telegram localize button labels, but callback data is the same unless noted.
+The Worker handles the following callback data (admin chat check applies; the query parameter determines which platform's API is called). Menu labels differ by platform language, but callback data is the same.
 
-| Callback data | Platforms | Action |
-| --- | --- | --- |
-| `menu:main` | both | Edit message to main admin menu. |
-| `menu:settings` | both | Edit message to settings menu. |
-| `menu:workers` | both | Edit message to worker deployment menu. |
-| `menu:github` | both | Edit message to GitHub/repo menu. |
-| `menu:downloader_help` | both | Show downloader help text. |
-| `action:scrape_now` | both | Answer callback and dispatch `scrape.yml`. |
-| `action:list_channels` | both | Answer callback and dispatch `manage.yml` `action=list_channels`. |
-| `cfg:prompt_telegram` | both | Show prompt instructing `/telegram <aes:...>`. |
-| `cfg:prompt_bale` | both | Show prompt instructing `/bale <aes:...>`. |
-| `cfg:prompt_workflow` | both | Show prompt instructing `/workflow <aes:...>`. |
-| `cfg:prompt_chunk_size` | both | Show prompt instructing `/chunk <aes:...>`. |
-| `cfg:prompt_storage_channel` | both | Show prompt instructing `/storage <aes:...>` (Telegram storage channel on Telegram Worker; Bale storage channel on Bale Worker). |
-| `cfg:prompt_channels` | both | Show target-channel command hints and a `📋 List` (`action:list_channels`) button. |
-| `cfg:toggle_tg`, `cfg:toggle_bale`, `cfg:toggle_workflow` | Telegram (legacy prompt aliases) | Handled as prompt aliases in Telegram Worker; not generated by current menus. |
-| `cf:deploy_telegram`, `cf:deploy_bale` | both | Answer callback and dispatch `manage.yml` `action=deploy_worker` with `worker_type=telegram|bale`. |
-| `gh:prompt_download_repo` | both | Show repo download prompt (`/repo ...`, URL, or encrypted payload). |
-| `gh:backup_repo` | both | Answer callback and dispatch `manage.yml` `action=repo_backup`. |
-| `gh:prompt_create_repo` | both | Show create-repo prompt (send `/newrepo <name>` or plain name). |
-| `dlcancel:<run_id>` | both | Answer callback, cancel that GitHub Actions run via REST API, edit message with success/failure status. `<run_id>` normally comes from `GITHUB_RUN_ID` in downloader progress messages. |
+| Callback data | Action |
+| --- | --- |
+| `menu:main` | Edit message to main admin menu. |
+| `menu:settings` | Edit message to settings menu. |
+| `menu:workers` | Edit message to worker deployment menu (single `Deploy Worker` button). |
+| `menu:github` | Edit message to GitHub/repo menu. |
+| `menu:downloader_help` | Show downloader help text. |
+| `action:scrape_now` | Answer callback and dispatch `scrape.yml`. |
+| `action:list_channels` | Answer callback and dispatch `manage.yml` `action=list_channels`. |
+| `cfg:prompt_telegram` | Show prompt instructing `/telegram <aes:...>`. |
+| `cfg:prompt_bale` | Show prompt instructing `/bale <aes:...>`. |
+| `cfg:prompt_workflow` | Show prompt instructing `/workflow <aes:...>`. |
+| `cfg:prompt_chunk_size` | Show prompt instructing `/chunk <aes:...>`. |
+| `cfg:prompt_storage_channel` | Show prompt instructing `/storage <aes:...>` (Telegram storage channel for `?platform=telegram`; Bale storage channel for `?platform=bale`). |
+| `cfg:prompt_channels` | Show target-channel command hints and a `📋 List` (`action:list_channels`) button. |
+| `cfg:toggle_tg`, `cfg:toggle_bale`, `cfg:toggle_workflow` | Legacy prompt aliases handled as the corresponding `cfg:prompt_*` prompts; not generated by current menus. |
+| `cf:deploy_worker` | Answer callback and dispatch `manage.yml` `action=deploy_worker` (single unified Worker). |
+| `cf:deploy_telegram`, `cf:deploy_bale` | Legacy aliases for `cf:deploy_worker` (same unified deployment); kept so old messages still work. |
+| `gh:prompt_download_repo` | Show repo download prompt (`/repo ...`, URL, or encrypted payload). |
+| `gh:backup_repo` | Answer callback and dispatch `manage.yml` `action=repo_backup`. |
+| `gh:prompt_create_repo` | Show create-repo prompt (send `/newrepo <name>` or plain name). |
+| `dlcancel:<run_id>` | Answer callback, cancel that GitHub Actions run via REST API, edit message with success/failure status. `<run_id>` normally comes from `GITHUB_RUN_ID` in downloader progress messages. |
 
 ## Encrypted Payload & Anti-Replay Rules
 
@@ -98,12 +101,12 @@ Both Workers handle the following callback data (admin chat check applies). Bale
 ## Workflows
 
 ### `scrape.yml` — Telegram Channel Scraper
-- **Trigger:** `workflow_dispatch` only (schedule block commented out; Bale Worker cron calls it via API every 30 minutes). Can be fired by booleans commands `/check` `/scrape`, callback `action:scrape_now`, or HTTP `/trigger`/`/scrape`.
+- **Trigger:** `workflow_dispatch` only (schedule block commented out; the unified Worker cron calls it via API every 30 minutes). Can be fired by exact `/check` `/scrape` commands, callback `action:scrape_now`, or HTTP `/trigger`/`/scrape`.
 - **Inputs:** none.
 - **Permissions:** `contents: read`. Concurrency group `scraper-job`, no cancellation.
 - **Steps:** checkout, Node 20, `node scripts/scrape.js` with env:
   `BOT_TOKEN`, `MY_CHAT_ID`, `BALE_BOT_TOKEN`, `BALE_CHAT_ID`, `AES_SECRET`, `TARGET_CHANNELS`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_KV_NAMESPACE_ID`.
-- State is stored in Cloudflare KV key `LAST_IDS`; no git commit/push step.
+- Sends archives to Telegram when `telegram_enabled !== false` and to Bale when `bale_enabled !== false`, using the configured destination chat secrets. State is stored in Cloudflare KV key `LAST_IDS`; no git commit/push step.
 
 ### `manage.yml` — Worker and Repository Manager
 - **Trigger:** `workflow_dispatch`.
@@ -111,20 +114,19 @@ Both Workers handle the following callback data (admin chat check applies). Bale
   - `action` (required): `set_config`, `list_channels`, `deploy_worker`, `repo_backup`, `create_repo`, `scrape_channel`;
   - `config_key` (optional): config key for `set_config`;
   - `config_value` (optional): encrypted value for `set_config`;
-  - `worker_type` (optional): `bale`, `telegram`, or `custom` (anything not `bale` uses `wrangler.jsonc`);
-  - `worker_payload` (optional): Base64 encrypted zip package;
+  - `worker_payload` (optional): Base64 encrypted zip package for the unified Worker;
   - `new_repo_name` (optional): new GitHub repo name;
   - `channel_name` (optional): channel to scrape;
   - `message_limit` (optional, default `"50"`): scrape limit;
-  - `admin_chat_id` (optional): notification chat ID (provided by Workers);
+  - `admin_chat_id` (optional): notification chat ID (provided by the Worker for the originating platform);
   - `platform` (optional, default `"bale"`): notification platform.
 - **Permissions:** `contents: write` (required for `set_config` state commit/push).
 - **Steps:** checkout (full depth), Node 20, `node scripts/worker_manager.js` with env:
-  `ACTION`, `CONFIG_KEY`, `CONFIG_VALUE`, `WORKER_TYPE`, `WORKER_PAYLOAD`, `NEW_REPO_NAME`, `CHANNEL_NAME`, `MESSAGE_LIMIT`, `ADMIN_CHAT_ID`, `PLATFORM`, `AES_SECRET`, `BALE_BOT_TOKEN`, `BOT_TOKEN`, `GITHUB_TOKEN` (`secrets.GITHUB_TOKEN || github.token`), `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
+  `ACTION`, `CONFIG_KEY`, `CONFIG_VALUE`, `WORKER_PAYLOAD`, `NEW_REPO_NAME`, `CHANNEL_NAME`, `MESSAGE_LIMIT`, `ADMIN_CHAT_ID`, `PLATFORM`, `AES_SECRET`, `BALE_BOT_TOKEN`, `BOT_TOKEN`, `GITHUB_TOKEN` (`secrets.GITHUB_TOKEN || github.token`), `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
 - **Manager actions:**
   - `set_config`: validates protected timestamped AES value, updates `data/data.json` (forces `encryption_enabled=true`), commits `chore: update state [skip ci]` and pushes `main` (`git add -f data/data.json`), then sends `✅ OK`.
   - `list_channels`: sends encrypted list of `target_channels` or `⚠️ Empty`.
-  - `deploy_worker`: optionally decrypts/unzips payload, runs `npx wrangler deploy --config wrangler.bale.jsonc` for `bale` else `wrangler.jsonc`, and sends deployment output/errors.
+  - `deploy_worker`: optionally decrypts/unzips payload, runs `npx wrangler deploy --config wrangler.jsonc`, and sends deployment output/errors.
   - `repo_backup`: requires `AES_SECRET`; zips workspace excluding `node_modules`, `.git`, `.wrangler`, `.self-cache`, local env files, CLI files, and zip artifacts, encrypts it, and sends `repo_backup.enc`.
   - `create_repo`: uses `GITHUB_TOKEN` to POST `/user/repos` creating a private `"Created via Bot Worker Manager"` repo, returns URL.
   - `scrape_channel`: requires `AES_SECRET`; decrypts/validates channel, fetches latest `limit` messages via `scrapeLatestMessages` (web preview pagination, max 200), sends encrypted JSON document named `messages` with caption `✅ OK`.
@@ -142,22 +144,19 @@ Both Workers handle the following callback data (admin chat check applies). Bale
 
 ## HTTP Endpoints
 
-| Endpoint | Method(s) | Worker(s) | Effect |
-| --- | --- | --- | --- |
-| `/` (any non-POST) | GET | both | Returns status text (`Telegram Bot Worker is active.` / `Bale Bot Worker is running.`). |
-| `/trigger`, `/scrape` | GET or POST | both | Dispatches `scrape.yml`; returns JSON `{ success, status?, error? }` (HTTP 200/500). |
-| Webhook path | POST | both | Parses Bot API update and handles messages/callback queries. Invalid JSON -> `400 Bad Request`. |
+| Endpoint | Method(s) | Effect |
+| --- | --- | --- |
+| `/` (any non-POST) | GET | Returns status text: `Bot Worker is active. Send webhook updates to this URL with ?platform=telegram or ?platform=bale.` |
+| `/trigger`, `/scrape` | GET or POST | Dispatches `scrape.yml`; returns JSON `{ success, status?, error? }` (HTTP 200/500). No `platform` parameter required. |
+| Any other path with `?platform=telegram` or `?platform=bale` | POST | Parses Bot API update and handles messages/callback queries. Invalid JSON -> `400 Bad Request`; missing/invalid `platform` -> `400 Bad Request` with usage message. |
+| Legacy `wrangler.bale.jsonc`/`src/bale.js` | — | Removed. All webhooks point at the unified Worker root with a platform query parameter. |
 
 ## npm Scripts (`package.json`)
 
 | Script | Command / Behavior |
 | --- | --- |
-| `npm run deploy` | `wrangler deploy` (default Wrangler config resolution). |
-| `npm run dev` | `wrangler dev`. |
-| `npm run deploy:telegram` | `wrangler deploy --config wrangler.jsonc`. |
-| `npm run dev:telegram` | `wrangler dev --config wrangler.jsonc`. |
-| `npm run deploy:bale` | `wrangler deploy --config wrangler.bale.jsonc`. |
-| `npm run dev:bale` | `wrangler dev --config wrangler.bale.jsonc`. |
+| `npm run deploy` | `wrangler deploy --config wrangler.jsonc` (unified Worker). |
+| `npm run dev` | `wrangler dev --config wrangler.jsonc`. |
 | `npm run data:show` | `node scripts/manage_data.js show`. |
 | `npm run data:encrypt` | `node scripts/manage_data.js encrypt`. |
 | `npm run data:decrypt` | `node scripts/manage_data.js decrypt`. |
@@ -171,9 +170,11 @@ Both Workers handle the following callback data (admin chat check applies). Bale
 | `npm run pull` | Removes stale `.git/index.lock`, checks out `origin/main -- data/data.json` if possible, `git pull --rebase -X theirs origin main`. |
 | `npm run sync` | Removes `.git/index.lock`, `git pull --rebase origin main`. |
 | `npm run push` | Removes `.git/index.lock`, pull --rebase, push `origin main`. |
-| `npm run ship` | Removes lock, pull --rebase, push, then `deploy:bale` and `deploy:telegram`. |
-| `npm run start` | `wrangler dev`. |
+| `npm run ship` | Removes lock, pull --rebase, push, then `npm run deploy`. |
+| `npm run start` | `wrangler dev --config wrangler.jsonc`. |
 | `npm test` | `node --test test/scraper.test.mjs`. |
+
+Removed scripts: `deploy:telegram`, `dev:telegram`, `deploy:bale`, `dev:bale` (unified Worker replaces both).
 
 ## `scripts/manage_data.js` Direct Actions
 
@@ -211,7 +212,7 @@ Main menu (single-key choice):
    - `/scrap` (username + limit)
 2. **Encrypt text / URL** — encrypts input as timestamped `aes:<hex>` (no timestamp stripping on decrypt).
 3. **Decrypt output** — submenu: (1) decrypt cipher text (`aes:...`/hex), (2) decrypt file (`.enc`/`.self`/`.msg`), (3) open `.self`/`.msg` automatically, (4) back.
-4. **Repository tools** — menu: 1 Sync & Push (`npm run push`), 2 Deploy Workers/ship (`npm run ship`), 3 Deploy Telegram Worker (`npm run deploy:telegram`), 4 Deploy Bale Worker (`npm run deploy:bale`), 5 Run Tests (`npm test`), 6 Git status (`git status`), 7 Back.
+4. **Repository tools** — menu: 1 Sync & Push (`npm run push`), 2 Deploy Worker (ship) (`npm run ship`), 3 Deploy Worker (`npm run deploy`), 4 Run Tests (`npm test`), 5 Git status (`git status`), 6 Back.
 5. **Exit**.
 
 Direct file mode: `bash app.sh <path>` opens `.self` (decrypts manifest, downloads missing parts into `$PROJECT_ROOT/.self-cache/<manifest-basename>`, assembles, decrypts to `<dirname(original .self)>/<original_filename>`, cleans parts/cache and original `.self`) or `.msg` (decrypts to `.json` beside input; plaintext JSON fallback supported), printing `OUTPATH:<path>`. If `SELF_BASE_URL` is unset, it prompts unless non-interactive env supplied. Supports `NO_PAUSE=1` and avoids pauses when stdin is not a TTY.
@@ -224,7 +225,7 @@ Launch via `launcher.sh` (or `python3 gui/main.py` with `PROJECT_ROOT`/`cwd` res
 - **Commands** (`widgets/command_page.py`): command dropdown with `/telegram`, `/bale`, `/workflow` (quick buttons `true` / `false` / `toggle`), `/chunk` (1-100), `/storage`, `/add_channel`, `/del_channel`, `/set_channels`, `/repo` (URL validation), `/scrap` (with limit spinner 1-10000, default 50). Generates timestamped `aes:<hex>` command and copies to clipboard.
 - **Encrypt** (`widgets/encrypt_page.py`): encrypt text/URL as timestamped `aes:<hex>`; encrypt file to `.enc`.
 - **Decrypt** (`widgets/decrypt_page.py`): decrypt cipher text; decrypt file (`.enc`/`.self`/`.msg`); open `.self`/`.msg` (auto path returned from bridge; attempts desktop open via `xdg-open`/`open`).
-- **Repository** (`widgets/repo_page.py`): buttons for `npm run push`, `npm run ship`, `npm run deploy:telegram`, `npm run deploy:bale`, `npm test`, `git status` in project root, showing output.
+- **Repository** (`widgets/repo_page.py`): buttons for `npm run push`, `npm run ship`, `npm run deploy`, `npm test`, `git status` in project root, showing output.
 
 ### GUI Helper CLI (`gui/crypto_cli.js`)
 
@@ -235,9 +236,10 @@ Internal Node helper invoked by `gui/crypto_bridge.py` via `node gui/crypto_cli.
 For full descriptions and requirements, see `AGENTS.md`.
 
 - **Worker public vars:** `GITHUB_OWNER`, `GITHUB_REPO`, `GITHUB_BRANCH`.
-- **Worker secrets:** `BOT_TOKEN`, `BALE_BOT_TOKEN`, `ADMIN_CHAT_ID`, `GITHUB_TOKEN`.
+- **Worker webhook query parameter:** `platform` (`telegram` or `bale`).
+- **Worker secrets:** `BOT_TOKEN`, `BALE_BOT_TOKEN`, `ADMIN_CHAT_ID_TELEGRAM`, `ADMIN_CHAT_ID_BALE`, optional fallback `ADMIN_CHAT_ID`, `GITHUB_TOKEN`.
 - **Scraper env:** `BOT_TOKEN`, `MY_CHAT_ID`, `BALE_BOT_TOKEN`, `BALE_CHAT_ID`, `AES_SECRET`, `TARGET_CHANNELS`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_KV_NAMESPACE_ID`.
 - **Downloader env:** `DOWNLOAD_URL`, `USER_CHAT_ID`, `PROGRESS_MSG_ID`, `PLATFORM`, `AES_SECRET`, `BOT_TOKEN`, `BALE_BOT_TOKEN`, `BALE_STORAGE_CHANNEL_ID`, `TELEGRAM_STORAGE_CHANNEL_ID`, `CHUNK_SIZE_MB`, `GITHUB_TOKEN`, `GITHUB_RUN_ID` (automatic).
-- **Manager env:** `ACTION`, `CONFIG_KEY`, `CONFIG_VALUE`, `WORKER_TYPE`, `WORKER_PAYLOAD`, `NEW_REPO_NAME`, `CHANNEL_NAME`, `MESSAGE_LIMIT`, `ADMIN_CHAT_ID`, `PLATFORM`, `AES_SECRET`, `BALE_BOT_TOKEN`, `BOT_TOKEN`, `GITHUB_TOKEN`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
+- **Manager env:** `ACTION`, `CONFIG_KEY`, `CONFIG_VALUE`, `WORKER_PAYLOAD`, `NEW_REPO_NAME`, `CHANNEL_NAME`, `MESSAGE_LIMIT`, `ADMIN_CHAT_ID`, `PLATFORM`, `AES_SECRET`, `BALE_BOT_TOKEN`, `BOT_TOKEN`, `GITHUB_TOKEN`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
 - **CLI env:** `PROJECT_ROOT`, `AES_SECRET`, `SELF_BASE_URL`, `NO_PAUSE`.
-- **Removed/stale names (do not use):** `GITHUB_WORKFLOW`, `START_REPLY_TEXT`, `LAST_IDS` Wrangler KV binding, `data/last_ids.json`, `last_ids` inside `data/data.json`.
+- **Removed/stale names (do not use):** `GITHUB_WORKFLOW`, `START_REPLY_TEXT`, `LAST_IDS` Wrangler KV binding, `data/last_ids.json`, `last_ids` inside `data/data.json`, `WORKER_TYPE`, `wrangler.bale.jsonc`, `src/bale.js`, `src/index.js`, `deploy:telegram`, `deploy:bale`.

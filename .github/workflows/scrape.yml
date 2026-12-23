@@ -4,7 +4,7 @@ on:
   # Can be triggered through the Cloudflare Worker or manually from GitHub Actions.
   workflow_dispatch:
 
-  # Internal GitHub schedule is disabled; the Bale Worker triggers this workflow every 30 minutes.
+  # Internal GitHub schedule is disabled; the unified Worker cron triggers this workflow every 30 minutes.
   # schedule:
   #   - cron: '*/30 * * * *'
 

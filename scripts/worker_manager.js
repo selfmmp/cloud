@@ -509,11 +509,10 @@ async function main() {
 		}
 
 		case "deploy_worker": {
-			const workerType = process.env.WORKER_TYPE || "bale"; // bale | telegram | custom
-			const configFile = workerType === "bale" ? "wrangler.bale.jsonc" : "wrangler.jsonc";
+			const configFile = "wrangler.jsonc";
 			const workerPayload = process.env.WORKER_PAYLOAD;
 
-			await notifyAdmin(`🚀 Starting deployment of "${workerType}" worker to Cloudflare...`);
+			await notifyAdmin("🚀 Starting unified worker deployment to Cloudflare...");
 
 			try {
 				if (workerPayload && secret) {
@@ -533,9 +532,9 @@ async function main() {
 				}).toString();
 
 				console.log(output);
-				await notifyAdmin(`✅ Worker "${workerType}" successfully deployed to Cloudflare!\n\n${output.slice(0, 500)}`);
+				await notifyAdmin(`✅ Worker successfully deployed to Cloudflare!\n\n${output.slice(0, 500)}`);
 			} catch (err) {
-				const errorMsg = `❌ Error deploying "${workerType}" worker:\n${err.message}`;
+				const errorMsg = `❌ Error deploying worker:\n${err.message}`;
 				console.error(errorMsg);
 				await notifyAdmin(errorMsg);
 			}

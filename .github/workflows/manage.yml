@@ -15,12 +15,8 @@ on:
         description: "Configuration value to set"
         required: false
         type: string
-      worker_type:
-        description: "Worker type (bale, telegram, custom)"
-        required: false
-        type: string
       worker_payload:
-        description: "Encrypted worker zip package (Base64)"
+        description: "Encrypted unified worker zip package (Base64)"
         required: false
         type: string
       new_repo_name:
@@ -69,7 +65,6 @@ jobs:
           ACTION: ${{ inputs.action }}
           CONFIG_KEY: ${{ inputs.config_key }}
           CONFIG_VALUE: ${{ inputs.config_value }}
-          WORKER_TYPE: ${{ inputs.worker_type }}
           WORKER_PAYLOAD: ${{ inputs.worker_payload }}
           NEW_REPO_NAME: ${{ inputs.new_repo_name }}
           CHANNEL_NAME: ${{ inputs.channel_name }}

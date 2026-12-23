@@ -28,6 +28,7 @@ import {
 } from "../scripts/stream_downloader.js";
 import { scrapeLatestMessages, resolveChannelInput, resolveProtectedConfig } from "../scripts/worker_manager.js";
 import { decryptFile, encryptFile } from "../scripts/manage_data.js";
+import unifiedWorker, { resolvePlatformConfig, isEncryptedToken } from "../src/worker.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -458,5 +459,94 @@ describe("resolveProtectedConfig (Security checks for bale_enabled & workflow_en
 		assert.strictEqual(resRaw.isProtected, true);
 		assert.strictEqual(resRaw.ok, true);
 		assert.strictEqual(resRaw.value, false);
+	});
+});
+
+describe("Unified Worker platform detection", () => {
+	it("resolves platform configuration and admin chat IDs", () => {
+		const env = {
+			BOT_TOKEN: "tg-token",
+			BALE_BOT_TOKEN: "bale-token",
+			ADMIN_CHAT_ID_TELEGRAM: "111",
+			ADMIN_CHAT_ID_BALE: "222",
+			ADMIN_CHAT_ID: "999",
+		};
+		const tg = resolvePlatformConfig(env, "telegram");
+		assert.strictEqual(tg.apiBase, "https://api.telegram.org");
+		assert.strictEqual(tg.botToken, "tg-token");
+		assert.strictEqual(tg.adminChatId, "111");
+
+		const bale = resolvePlatformConfig(env, "bale");
+		assert.strictEqual(bale.apiBase, "https://tapi.bale.ai");
+		assert.strictEqual(bale.botToken, "bale-token");
+		assert.strictEqual(bale.adminChatId, "222");
+
+		const fallback = resolvePlatformConfig({ BOT_TOKEN: "tg-fallback", ADMIN_CHAT_ID: "333" }, "bale");
+		assert.strictEqual(fallback.botToken, "tg-fallback");
+		assert.strictEqual(fallback.adminChatId, "333");
+		assert.strictEqual(resolvePlatformConfig(env, "unknown"), null);
+	});
+
+	it("validates encrypted tokens", () => {
+		assert.strictEqual(isEncryptedToken("aes:deadbeef"), true);
+		assert.strictEqual(isEncryptedToken("a".repeat(32)), true);
+		assert.strictEqual(isEncryptedToken("plain"), false);
+		assert.strictEqual(isEncryptedToken("a".repeat(31)), false);
+	});
+
+	it("requires a valid platform query parameter for webhook POSTs", async () => {
+		const ctx = { waitUntil() {} };
+		const missing = await unifiedWorker.fetch(
+			new Request("https://worker.example/", { method: "POST", body: "{}" }),
+			{},
+			ctx
+		);
+		assert.strictEqual(missing.status, 400);
+		const invalid = await unifiedWorker.fetch(
+			new Request("https://worker.example/?platform=other", { method: "POST", body: "{}" }),
+			{},
+			ctx
+		);
+		assert.strictEqual(invalid.status, 400);
+	});
+
+	it("routes Telegram and Bale /start to their own Bot API base and admin chat", async () => {
+		const env = {
+			BOT_TOKEN: "tg-token",
+			BALE_BOT_TOKEN: "bale-token",
+			ADMIN_CHAT_ID_TELEGRAM: "111",
+			ADMIN_CHAT_ID_BALE: "222",
+		};
+		const update = (chatId) => JSON.stringify({ message: { text: "/start", chat: { id: chatId } } });
+
+		for (const [platform, base, chatId, token] of [
+			["telegram", "https://api.telegram.org", "111", "tg-token"],
+			["bale", "https://tapi.bale.ai", "222", "bale-token"],
+		]) {
+			const calls = [];
+			const originalFetch = globalThis.fetch;
+			globalThis.fetch = async (url, init) => {
+				calls.push({ url: String(url), body: JSON.parse(init.body) });
+				return { json: async () => ({ ok: true, result: { message_id: 1 } }) };
+			};
+			const pending = [];
+			try {
+				const res = await unifiedWorker.fetch(
+					new Request(`https://worker.example/?platform=${platform}`, {
+						method: "POST",
+						body: update(chatId),
+					}),
+					env,
+					{ waitUntil: (p) => pending.push(p) }
+				);
+				assert.strictEqual(res.status, 200);
+				await Promise.all(pending);
+			} finally {
+				globalThis.fetch = originalFetch;
+			}
+			assert.strictEqual(calls.length, 1);
+			assert.strictEqual(calls[0].url, `${base}/bot${token}/sendMessage`);
+			assert.strictEqual(String(calls[0].body.chat_id), chatId);
+		}
 	});
 });
