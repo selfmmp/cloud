@@ -542,7 +542,7 @@ export default {
 					}
 					await sendMessage(cfg, chatId, "⏳ Processing...");
 					await dispatchManage("set_config", {
-						config_key: platform === "telegram" ? "telegram_storage_channel_id" : "bale_storage_channel_id",
+						config_key: "bale_storage_channel_id",//platform === "telegram" ? "telegram_storage_channel_id" : ,
 						config_value: channelId,
 					});
 				})());
