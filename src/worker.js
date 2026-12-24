@@ -161,7 +161,7 @@ function isAdmin(cfg, chatId) {
 }
 
 function getUi(platform) {
-	const persian = platform === "telegram";
+	const persian = false;//platform === "telegram";
 	return {
 		mainCaption: persian ? "🎛 منوی اصلی مدیریت:" : "🎛 Control Panel:",
 		settingsCaption: persian ? "⚙️ تنظیمات:" : "⚙️ Settings:",
@@ -474,7 +474,7 @@ export default {
 			const chatId = message.chat.id;
 
 			if (!isAdmin(cfg, chatId)) {
-				return new Response("OK.", { status: 200 });
+				return new Response("OK", { status: 200 });
 			}
 
 			const text = message.text.trim();
