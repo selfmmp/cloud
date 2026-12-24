@@ -36,9 +36,10 @@ BALE_CHAT_ID="123456789"
 TARGET_CHANNELS="channel_one,channel_two"
 
 # --- Stream downloader (scripts/stream_downloader.js) ---
-# Storage channels where encrypted chunks are uploaded:
+# Downloader chunks are always uploaded to the Bale storage channel, even when
+# the download was requested from Telegram. Telegram receives progress and the
+# final .self manifest only.
 BALE_STORAGE_CHANNEL_ID="-1001234567890"
-TELEGRAM_STORAGE_CHANNEL_ID="-1001234567890"
 # Optional chunk size override in MB (capped at 40 MB).
 CHUNK_SIZE_MB="20"
 # Local platform selection for scripts/downloader (bale | telegram).

@@ -46,7 +46,6 @@ jobs:
           BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
           BALE_STORAGE_CHANNEL_ID: ${{ secrets.BALE_STORAGE_CHANNEL_ID }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          TELEGRAM_STORAGE_CHANNEL_ID: ${{ secrets.TELEGRAM_STORAGE_CHANNEL_ID }}
           AES_SECRET: ${{ secrets.AES_SECRET }}
           CHUNK_SIZE_MB: ${{ vars.CHUNK_SIZE_MB }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN || github.token }}

@@ -185,9 +185,7 @@ function getUi(platform) {
 			"cfg:prompt_workflow": "⏸️ Scraper Switch (protected):\nSend: `/workflow <aes:...>`",
 			"cfg:toggle_workflow": "⏸️ Scraper Switch (protected):\nSend: `/workflow <aes:...>`",
 			"cfg:prompt_chunk_size": "📦 Chunk Size (protected):\nSend: `/chunk <aes:...>`",
-			"cfg:prompt_storage_channel": persian
-				? "📢 Telegram storage channel (protected):\nSend: `/storage <aes:...>`"
-				: "📢 Bale storage channel (protected):\nSend: `/storage <aes:...>`",
+			"cfg:prompt_storage_channel": "📢 Bale storage channel for downloader chunks (protected):\nSend: `/storage <aes:...>`",
 		},
 		labels: {
 			settings: persian ? "⚙️ تنظیمات سیستم" : "⚙️ System Settings",
@@ -542,7 +540,7 @@ export default {
 					}
 					await sendMessage(cfg, chatId, "⏳ Processing...");
 					await dispatchManage("set_config", {
-						config_key: "bale_storage_channel_id",//platform === "telegram" ? "telegram_storage_channel_id" : ,
+						config_key: "bale_storage_channel_id",
 						config_value: channelId,
 					});
 				})());

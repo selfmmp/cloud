@@ -127,22 +127,22 @@ async function editPlatformMessage(
 }
 
 /**
- * دریافت file_path از تلگرام جهت امکان دانلود پارت‌ها در CLI
+ * Resolve the Bale storage destination independently from the platform
+ * receiving progress updates and the final manifest. The platform argument
+ * is kept explicit to make the cross-platform routing contract testable.
  */
-async function getTelegramFilePath(botToken, fileId) {
-	if (!botToken || !fileId) return null;
-	try {
-		const res = await fetch(
-			getBotApiUrl("https://api.telegram.org", botToken, "getFile") +
-				`?file_id=${encodeURIComponent(fileId)}`
-		);
-		if (!res.ok) return null;
-		const data = await res.json();
-		return data.ok && data.result?.file_path ? data.result.file_path : null;
-	} catch (err) {
-		console.warn("خطا در دریافت file_path از تلگرام:", err.message);
-		return null;
-	}
+function resolveStorageConfig(platform, env, config) {
+	void platform;
+	const storagePlatform = "bale";
+	const botToken = env.BALE_BOT_TOKEN;
+	const channelId = env.BALE_STORAGE_CHANNEL_ID || config.bale_storage_channel_id;
+
+	return {
+		platform: storagePlatform,
+		apiBase: "https://tapi.bale.ai",
+		botToken,
+		channelId,
+	};
 }
 
 /**
@@ -484,10 +484,8 @@ async function runDownloader() {
 
 	const downloadUrl = resolveDownloadUrl(rawUrl, secret);
 	const config = loadConfig(secret);
-	const storageChannelId =
-		(platform === "telegram"
-			? process.env.TELEGRAM_STORAGE_CHANNEL_ID || config.telegram_storage_channel_id
-			: process.env.BALE_STORAGE_CHANNEL_ID || config.bale_storage_channel_id);
+	const storageConfig = resolveStorageConfig(platform, process.env, config);
+	const storageChannelId = storageConfig.channelId;
 	const rawChunkMb = Number(process.env.CHUNK_SIZE_MB || config.chunk_size_mb || 20);
 	// سرور بله سقف آپلود ۵۰ مگابایت دارد، به دلیل هدرها و multipart، سقف ایمن ۴۰ مگابایت است
 	let chunkSizeMb = rawChunkMb;
@@ -499,10 +497,13 @@ async function runDownloader() {
 	const isEncryptionEnabled = config.encryption_enabled !== false && Boolean(secret);
 
 	if (!storageChannelId) {
-		const msg =
-			platform === "telegram"
-				? "❌ Error: Telegram storage channel ID (telegram_storage_channel_id) is not specified in configuration."
-				: "❌ Error: Bale storage channel ID (bale_storage_channel_id) is not specified in configuration.";
+		const msg = "❌ Error: Bale storage channel ID (BALE_STORAGE_CHANNEL_ID / bale_storage_channel_id) is not specified.";
+		console.error(msg);
+		await editPlatformMessage(apiBase, botToken, userChatId, progressMsgId, msg);
+		process.exit(1);
+	}
+	if (!storageConfig.botToken) {
+		const msg = "❌ Error: BALE_BOT_TOKEN is required to upload download chunks to Bale storage.";
 		console.error(msg);
 		await editPlatformMessage(apiBase, botToken, userChatId, progressMsgId, msg);
 		process.exit(1);
@@ -510,7 +511,7 @@ async function runDownloader() {
 
 	console.log(`Starting processing and download: ${downloadUrl}`);
 	console.log(
-		`Platform: ${platform} | Target channel: ${storageChannelId} | Chunk size: ${chunkSizeMb}MB | Encryption: ${isEncryptionEnabled}`
+		`Platform: ${platform} | Storage: Bale | Target channel: ${storageChannelId} | Chunk size: ${chunkSizeMb}MB | Encryption: ${isEncryptionEnabled}`
 	);
 
 	await editPlatformMessage(
@@ -765,12 +766,12 @@ async function runDownloader() {
 
 			console.log(`Uploading chunk #${partNumber} to channel (${formatBytes(partBuffer.length)})...`);
 			const uploadResult = await uploadPartWithRetry(
-				botToken,
+				storageConfig.botToken,
 				storageChannelId,
 				partBuffer,
 				partFilename,
 				3,
-				platform
+				storageConfig.platform
 			);
 
 			if (!uploadResult.success) {
@@ -814,12 +815,12 @@ async function runDownloader() {
 
 		console.log(`Uploading final chunk #${partNumber} to channel (${formatBytes(partBuffer.length)})...`);
 		const uploadResult = await uploadPartWithRetry(
-			botToken,
+			storageConfig.botToken,
 			storageChannelId,
 			partBuffer,
 			partFilename,
 			3,
-			platform
+			storageConfig.platform
 		);
 
 		if (!uploadResult.success) {
@@ -856,6 +857,7 @@ async function runDownloader() {
 	// Create manifest
 	const manifest = {
 		platform,
+		storage_platform: storageConfig.platform,
 		original_filename: filename,
 		total_size: totalDownloadedBytes,
 		chunk_size_mb: chunkSizeMb,
@@ -912,6 +914,7 @@ export {
 	extractFilename,
 	parseContentRange,
 	downloadFileToPath,
+	resolveStorageConfig,
 	loadConfig,
 	resolveDownloadUrl,
 	isGitRepoUrl,

@@ -48,7 +48,7 @@ The single Worker detects the platform from the required `?platform=telegram` or
 | `src/worker.js` | Unified Worker: webhook/callback handling for both Telegram and Bale, platform detection via `?platform=telegram|bale`, commands, reply flows, direct URL/encrypted payload detection, workflow dispatch/cancel, 30-minute cron trigger. |
 | `scripts/crypto.js` | Shared crypto helpers: AES-256-CBC with random 16-byte IV prepended, stream cipher helpers, `.self` filename encryption. |
 | `scripts/scrape.js` | Scrapes public Telegram channel web previews (`https://t.me/s/<channel>`), encrypts messages, sends `.msg` files for enabled platforms, and stores per-channel last IDs in Cloudflare KV key `LAST_IDS`. |
-| `scripts/stream_downloader.js` | Resolves direct or encrypted URLs, clones GitHub/GitLab/Bitbucket repos (private GitHub clone using `GITHUB_TOKEN`), streams/chunks/encrypts, uploads parts to Bale or Telegram storage channels, sends encrypted `.self` manifest to user. |
+| `scripts/stream_downloader.js` | Resolves direct or encrypted URLs, clones GitHub/GitLab/Bitbucket repos (private GitHub clone using `GITHUB_TOKEN`), streams/chunks/encrypts, always uploads parts to Bale storage, and sends the encrypted `.self` manifest to the requesting platform. |
 | `scripts/worker_manager.js` | GitHub Action manager: validates protected config values, updates/commits `data/data.json`, deploys the unified Worker, creates repo backups, creates GitHub repos, lists/scrapes channels. |
 | `scripts/manage_data.js` | Local data and file crypto utility used by npm scripts. |
 | `data/data.json` | Tracked, AES-encrypted production configuration. Never commit it plaintext. |
@@ -75,11 +75,11 @@ The single Worker detects the platform from the required `?platform=telegram` or
 ### Downloader (`downloader.yml` -> `scripts/stream_downloader.js`)
 - Triggered by a direct URL or encrypted payload sent to the bot, `/repo`/`/dl` commands, repo prompt reply, or callbacks. The unified Worker passes `platform=telegram|bale` based on the incoming webhook query parameter.
 - Inputs: `url`, `user_chat_id`, `progress_msg_id`, `platform` (`bale` default, or `telegram`).
-- `PLATFORM` selects Bot API base (`tapi.bale.ai` vs `api.telegram.org`), bot token (`BALE_BOT_TOKEN` vs `BOT_TOKEN`), and storage channel (`BALE_STORAGE_CHANNEL_ID` vs `TELEGRAM_STORAGE_CHANNEL_ID`, with config fallback).
+- `PLATFORM` selects the user-facing Bot API base/token and where progress/final `.self` manifest are sent. Chunk storage is always Bale for both incoming platforms: uploads use `BALE_BOT_TOKEN` and `BALE_STORAGE_CHANNEL_ID` (fallback to `bale_storage_channel_id`).
 - Repo URLs matching GitHub/GitLab/Bitbucket or `*.git` are cloned and zipped; otherwise direct HTTP download is first saved to a temporary file using up to 5 attempts with HTTP `Range` resume after mid-stream socket errors/timeouts (`416` and truncation are handled; servers that ignore `Range` restart from zero; non-retryable 4xx responses fail immediately).
 - Progress message edits retry with short timeouts and never block local file processing; download-phase progress updates are throttled and non-blocking.
 - Streams the temp file through AES-256-CBC if encryption is enabled, splits into chunks (default 20 MB, hard-capped at 40 MB for Bale upload limits), uploads parts to storage channel with retries, sends encrypted `.self` manifest to user, and removes temp files.
-- Telegram manifests include each part's `file_path` from `getFile` so the CLI can download parts from Telegram's file endpoint; Bale manifests use `file_id`.
+- Chunk parts are uploaded to the Bale storage channel and manifests store Bale `file_id` values. `platform` identifies where the manifest is delivered; `storage_platform: "bale"` tells the CLI where the chunk references live. `TELEGRAM_STORAGE_CHANNEL_ID` / `telegram_storage_channel_id` are not used by the downloader.
 - Progress messages include a cancel button callback `dlcancel:<GITHUB_RUN_ID>` when `GITHUB_RUN_ID` is available; the unified Worker cancels the GitHub run via REST API.
 - `GITHUB_TOKEN` is used for private GitHub clone (`x-access-token` URL replacement).
 
@@ -125,7 +125,7 @@ The single Worker detects the platform from the required `?platform=telegram` or
 | Name | Required | Description |
 | --- | --- | --- |
 | `BOT_TOKEN` | Yes when Telegram is used | Telegram bot token from @BotFather. Also used as Bale fallback if `BALE_BOT_TOKEN` is unset. |
-| `BALE_BOT_TOKEN` | Yes when Bale is used | Bale bot token from Bale BotFather. Falls back to `BOT_TOKEN` only if unset. |
+| `BALE_BOT_TOKEN` | Yes for Bale and all downloader chunk uploads | Bale bot token from Bale BotFather; required for chunk uploads even when the download request originated on Telegram. Falls back to `BOT_TOKEN` only for Worker Bale webhook messaging. |
 | `ADMIN_CHAT_ID_TELEGRAM` | Yes when Telegram is used | Numeric Telegram chat ID allowed to operate `?platform=telegram` and receive its manager output. |
 | `ADMIN_CHAT_ID_BALE` | Yes when Bale is used | Numeric Bale chat ID allowed to operate `?platform=bale` and receive its manager output. |
 | `ADMIN_CHAT_ID` | Optional legacy fallback | Used for a platform only when its platform-specific `ADMIN_CHAT_ID_*` is unset. |
@@ -158,8 +158,8 @@ Scraper state config keys in `data/data.json`: `workflow_enabled`, `telegram_ena
 | `AES_SECRET` | Yes for encrypted flow | Shared AES secret; required to decrypt config/inputs and encrypt output. |
 | `BOT_TOKEN` | Yes when `PLATFORM=telegram` | Telegram bot token. |
 | `BALE_BOT_TOKEN` | Yes when `PLATFORM=bale` | Bale bot token. |
-| `BALE_STORAGE_CHANNEL_ID` | Conditional | Bale channel ID for uploaded chunks; falls back to config `bale_storage_channel_id`. |
-| `TELEGRAM_STORAGE_CHANNEL_ID` | Conditional | Telegram channel ID for uploaded chunks; falls back to config `telegram_storage_channel_id`. |
+| `BALE_STORAGE_CHANNEL_ID` | Yes for chunk uploads | Bale channel ID for all uploaded chunks, including Telegram-originated downloads; falls back to config `bale_storage_channel_id`. |
+| `TELEGRAM_STORAGE_CHANNEL_ID` | Not used by downloader | Retained only for legacy config compatibility; downloader always uses Bale storage. |
 | `CHUNK_SIZE_MB` | Optional | Chunk size in MB; overrides config `chunk_size_mb`; capped at 40 MB. |
 | `GITHUB_TOKEN` | Optional | Used for private GitHub repo clone; workflow falls back to built-in token. |
 | `GITHUB_RUN_ID` | Automatic in Actions | Builds `dlcancel:<run_id>` callback button. |
@@ -194,10 +194,10 @@ Scraper state config keys in `data/data.json`: `workflow_enabled`, `telegram_ena
 | --- | --- |
 | `AES_SECRET` | Shared key; also read from project `.dev.vars` by CLI/GUI if env unset. |
 | `PROJECT_ROOT` | Path to `self-telegram-bot` repo for CLI `app.sh` and GUI; `launcher.sh.example` exports it. Auto-detection checks env, cwd/parents, and script-relative paths. |
-| `SELF_BASE_URL` | Base URL for downloading `.self` parts (`${BASE_URL}/${file_id}` or Telegram `file_path`). |
+| `SELF_BASE_URL` | Bale file API base for `.self` chunk downloads, normally `https://tapi.bale.ai/file/bot<BALE_BOT_TOKEN>`; the CLI appends `/<file_id>`. |
 | `NO_PAUSE` | Set `1` in CLI non-interactive mode to skip the final Enter prompt. |
 
-GitHub Actions built-in secrets/variables referenced by workflows: repository Actions secrets (`BOT_TOKEN`, `BALE_BOT_TOKEN`, `MY_CHAT_ID`, `BALE_CHAT_ID`, `TARGET_CHANNELS`, `AES_SECRET`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_KV_NAMESPACE_ID`, `BALE_STORAGE_CHANNEL_ID`, `TELEGRAM_STORAGE_CHANNEL_ID`, optional `GITHUB_TOKEN`) and repository variable `CHUNK_SIZE_MB` (optional). Worker admin chat IDs (`ADMIN_CHAT_ID_TELEGRAM`, `ADMIN_CHAT_ID_BALE`, optional fallback `ADMIN_CHAT_ID`) are Worker secrets; for `manage.yml`, the chosen chat ID is passed as the `admin_chat_id` workflow input rather than being a repository secret.
+GitHub Actions built-in secrets/variables referenced by workflows: repository Actions secrets (`BOT_TOKEN`, `BALE_BOT_TOKEN`, `MY_CHAT_ID`, `BALE_CHAT_ID`, `TARGET_CHANNELS`, `AES_SECRET`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_KV_NAMESPACE_ID`, `BALE_STORAGE_CHANNEL_ID`, optional legacy `TELEGRAM_STORAGE_CHANNEL_ID`, optional `GITHUB_TOKEN`) and repository variable `CHUNK_SIZE_MB` (optional). Worker admin chat IDs (`ADMIN_CHAT_ID_TELEGRAM`, `ADMIN_CHAT_ID_BALE`, optional fallback `ADMIN_CHAT_ID`) are Worker secrets; for `manage.yml`, the chosen chat ID is passed as the `admin_chat_id` workflow input rather than being a repository secret.
 
 ## CLI Sync Contract
 

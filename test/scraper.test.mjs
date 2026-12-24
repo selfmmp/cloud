@@ -28,6 +28,7 @@ import {
 	uploadPartWithRetry,
 	resolveDownloadUrl,
 	isGitRepoUrl,
+	resolveStorageConfig,
 } from "../scripts/stream_downloader.js";
 import { scrapeLatestMessages, resolveChannelInput, resolveProtectedConfig } from "../scripts/worker_manager.js";
 import { decryptFile, encryptFile } from "../scripts/manage_data.js";
@@ -164,6 +165,30 @@ describe("Crypto: AES-256-CBC, Stream Cipher & Filename Encryption", () => {
 });
 
 describe("Downloader Helper Functions", () => {
+	it("always resolves Bale as the chunk storage destination", () => {
+		const env = {
+			BALE_BOT_TOKEN: "bale-storage-token",
+			BOT_TOKEN: "telegram-chat-token",
+			BALE_STORAGE_CHANNEL_ID: "bale-storage-channel",
+			TELEGRAM_STORAGE_CHANNEL_ID: "telegram-storage-channel",
+		};
+		const config = {
+			bale_storage_channel_id: "bale-config-channel",
+			telegram_storage_channel_id: "telegram-config-channel",
+		};
+
+		for (const sourcePlatform of ["telegram", "bale"]) {
+			const storage = resolveStorageConfig(sourcePlatform, env, config);
+			assert.strictEqual(storage.platform, "bale");
+			assert.strictEqual(storage.apiBase, "https://tapi.bale.ai");
+			assert.strictEqual(storage.botToken, "bale-storage-token");
+			assert.strictEqual(storage.channelId, "bale-storage-channel");
+		}
+
+		const configFallback = resolveStorageConfig("telegram", { BALE_BOT_TOKEN: "bale-token" }, config);
+		assert.strictEqual(configFallback.channelId, "bale-config-channel");
+	});
+
 	it("correctly formats bytes", () => {
 		assert.strictEqual(formatBytes(0), "0 B");
 		assert.strictEqual(formatBytes(1024), "1 KB");
@@ -252,6 +277,40 @@ describe("Downloader Helper Functions", () => {
 			assert.strictEqual(res.success, false);
 			assert.ok(res.error.includes("413"));
 			assert.ok(res.error.includes("Request Entity Too Large"));
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
+	});
+
+	it("uploads a chunk through Bale API for Bale storage", async () => {
+		const originalFetch = globalThis.fetch;
+		let requestUrl = "";
+		let uploadedChatId = "";
+		globalThis.fetch = async (url, init) => {
+			requestUrl = String(url);
+			uploadedChatId = init.body.get("chat_id");
+			return {
+				ok: true,
+				json: async () => ({
+					ok: true,
+					result: { message_id: 123, document: { file_id: "bale-chunk-id" } },
+				}),
+			};
+		};
+
+		try {
+			const result = await uploadPartWithRetry(
+				"bale-token",
+				"bale-storage-channel",
+				Buffer.from("chunk-data"),
+				"part_001",
+				1,
+				"bale"
+			);
+			assert.strictEqual(requestUrl, "https://tapi.bale.ai/botbale-token/sendDocument");
+			assert.strictEqual(uploadedChatId, "bale-storage-channel");
+			assert.strictEqual(result.file_id, "bale-chunk-id");
+			assert.strictEqual(result.file_path, undefined);
 		} finally {
 			globalThis.fetch = originalFetch;
 		}
