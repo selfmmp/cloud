@@ -474,7 +474,7 @@ export default {
 			const chatId = message.chat.id;
 
 			if (!isAdmin(cfg, chatId)) {
-				return new Response("OK", { status: 200 });
+				return new Response("OK.", { status: 200 });
 			}
 
 			const text = message.text.trim();
