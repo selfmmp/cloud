@@ -1,0 +1,52 @@
+name: Git Push from Bot
+
+on:
+  workflow_dispatch:
+    inputs:
+      git_payload:
+        description: "AES-encrypted payload: <timestamp>:<repo_name>"
+        required: true
+        type: string
+      zip_base64:
+        description: "Base64 of the AES-encrypted zip file (max ~1MB)"
+        required: true
+        type: string
+      admin_chat_id:
+        description: "Admin chat ID to notify"
+        required: true
+        type: string
+      platform:
+        description: "bale or telegram"
+        required: false
+        default: "bale"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  gitpush:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Run Git Push
+        env:
+          GIT_PAYLOAD: ${{ inputs.git_payload }}
+          GIT_ZIP_BASE64: ${{ inputs.zip_base64 }}
+          ADMIN_CHAT_ID: ${{ inputs.admin_chat_id }}
+          PLATFORM: ${{ inputs.platform }}
+          AES_SECRET: ${{ secrets.AES_SECRET }}
+          BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN || github.token }}
+          GITHUB_OWNER: ${{ github.repository_owner }}
+          GITHUB_REPO: ${{ github.event.repository.name }}
+        run: |
+          node scripts/git_push.js

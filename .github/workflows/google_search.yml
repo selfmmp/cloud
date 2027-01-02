@@ -1,0 +1,49 @@
+name: Google Search
+
+on:
+  workflow_dispatch:
+    inputs:
+      encrypted_query:
+        description: "AES-encrypted payload: <timestamp>:<query>"
+        required: true
+        type: string
+      admin_chat_id:
+        description: "Admin chat ID to notify"
+        required: true
+        type: string
+      platform:
+        description: "bale or telegram"
+        required: false
+        default: "bale"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  search:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install deps
+        run: |
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
+          npm install cheerio --no-save
+
+      - name: Run Google Search
+        env:
+          ENCRYPTED_QUERY: ${{ inputs.encrypted_query }}
+          ADMIN_CHAT_ID: ${{ inputs.admin_chat_id }}
+          PLATFORM: ${{ inputs.platform }}
+          AES_SECRET: ${{ secrets.AES_SECRET }}
+          BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          node scripts/google_search.js
